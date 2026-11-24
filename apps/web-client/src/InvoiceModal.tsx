@@ -40,7 +40,8 @@ export function InvoiceModal({ initial = {}, direction, onClose, onSubmit }: { i
 
   const save = async () => {
     setBusy(true); setError('');
-    try { await onSubmit({ ...header, discountAmount: discount, discountRate: discountMode === 'PERCENT' ? Number(header.discountRate || 0) : effectiveDiscountPercent, direction, type: direction, invoiceType: direction, items, subtotal, taxAmount, total, totalAmount: total, taxRoundingAdjustment: rounding ? Number(header.taxRoundingAdjustment || 0) : 0, roundingAdjustment: rounding ? Number(header.roundingAdjustment || 0) : 0 }); }
+    const partner = partners.find((row) => row.name === header.counterparty);
+    try { await onSubmit({ ...header, counterpartyId: partner?.id || header.counterpartyId, discountAmount: discount, discountRate: discountMode === 'PERCENT' ? Number(header.discountRate || 0) : effectiveDiscountPercent, direction, type: direction, invoiceType: direction, items, subtotal, taxAmount, total, totalAmount: total, taxRoundingAdjustment: rounding ? Number(header.taxRoundingAdjustment || 0) : 0, roundingAdjustment: rounding ? Number(header.roundingAdjustment || 0) : 0 }); }
     catch (reason) { setError(messageOf(reason)); } finally { setBusy(false); }
   };
   const submit = (event: FormEvent) => { event.preventDefault(); if (step < 2) { setStep(step + 1); setError(''); return; } void save(); };
@@ -157,7 +158,7 @@ export function InvoiceModal({ initial = {}, direction, onClose, onSubmit }: { i
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
           {step === 0 && <div className="space-y-4">
             <Field label={buying ? 'Tên người bán / Nhà cung cấp' : 'Tên khách hàng'} hint={buying ? 'Gõ tên hoặc chọn nhà cung cấp trong danh bạ' : 'Gõ tên hoặc chọn khách hàng trong danh bạ'}>
-              <input aria-label="Đối tác" list="invoice-partners" required value={header.counterparty} onChange={(event) => { const partner = partners.find((row) => row.name === event.target.value); setHeader({ ...header, counterparty: event.target.value, counterpartyId: partner?.id || '', taxCode: partner?.taxCode || header.taxCode || '' }); }} className={input} />
+              <input aria-label="Đối tác" list="invoice-partners" required value={header.counterparty} onChange={(event) => { const partner = partners.find((row) => row.name === event.target.value); setHeader({ ...header, counterparty: event.target.value, counterpartyId: partner?.id || '', taxCode: partner?.taxCode || '' }); }} className={input} />
               <datalist id="invoice-partners">{partners.map((row) => <option key={row.id} value={row.name} />)}</datalist>
             </Field>
             <Field label="Số hóa đơn (in trên chứng từ)"><input aria-label="Số hóa đơn" required value={header.code || ''} onChange={(event) => setHeader({ ...header, code: event.target.value })} className={input} /></Field>

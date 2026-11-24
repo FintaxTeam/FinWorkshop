@@ -1,6 +1,7 @@
 import 'dotenv/config';
 import 'express-async-errors';
 import express from 'express';
+import { isUtf8 } from 'node:buffer';
 import cors from 'cors';
 import helmet from 'helmet';
 import bcrypt from 'bcryptjs';
@@ -37,6 +38,7 @@ const port = Number(process.env.PORT || 3001);
 const jwtSecret = process.env.JWT_SECRET || 'local-development-secret-change-me';
 const taxApiUrl = process.env.TAX_API_URL || 'http://127.0.0.1:4000';
 const allowedEntities = new Set(['dashboard', 'branches', 'cash-accounts', 'customers', 'suppliers', 'materials', 'products', 'boms', 'quotations', 'production-orders', 'stock-movements', 'labor-logs', 'transactions', 'invoices', 'payments', 'payment-allocations', 'reconciliations', 'alerts', 'classification-rules', 'tax-rules', 'tax-periods', 'opening-balances']);
+const invoiceTaxPortalFields = ['mockTaxCode', 'tax_authority_code', 'simulatedAt', 'taxPortalTrace'];
 const roles = {
   ADMIN: { label: 'Quản trị viên Website (Chủ web)', entities: '*', actions: '*' },
   OWNER: { label: 'Chủ doanh nghiệp (Chủ xưởng)', entities: '*', actions: '*' },
@@ -488,12 +490,12 @@ async function syncOdooJob(job) {
 }
 
 let odooWorkerRunning = false;
-async function syncOdooJobs({ statuses, limit = 50, workshopId = null }) {
+async function syncOdooJobs({ statuses, limit = 50, workshopId = null, jobId = null }) {
   const connection = await odooStatus();
   if (!connection.connected) throw new Error(`Odoo chưa sẵn sàng: ${connection.label}.`);
   const [jobs] = await getPool().query(
-    `SELECT * FROM odoo_sync_jobs WHERE status IN (?) ${workshopId ? 'AND workshop_id = ?' : ''} ORDER BY CASE WHEN entity = 'users' THEN 0 ELSE 1 END, created_at ASC LIMIT ?`,
-    workshopId ? [statuses, workshopId, limit] : [statuses, limit],
+    `SELECT * FROM odoo_sync_jobs WHERE status IN (?) ${workshopId ? 'AND workshop_id = ?' : ''} ${jobId ? 'AND id = ?' : ''} ORDER BY CASE WHEN entity = 'users' THEN 0 ELSE 1 END, created_at ASC LIMIT ?`,
+    [statuses, ...(workshopId ? [workshopId] : []), ...(jobId ? [jobId] : []), limit],
   );
   const results = [];
   for (const job of jobs) {
@@ -949,11 +951,15 @@ app.post('/api/integrations/odoo/enqueue-unsynced', requireAuth, requireOwner, a
   await createAudit({ actor: auditActor(req.user), action: 'ODOO_BACKFILL_ENQUEUED', entity: 'odoo_sync_jobs', afterData: result });
   res.json(result);
 });
-app.post('/api/integrations/odoo/sync-pending', requireAuth, requireOwner, async (_req, res) => {
+app.post('/api/integrations/odoo/sync-pending', requireAuth, requireOwner, async (req, res) => {
+  const jobId = req.body?.jobId;
+  if (jobId !== undefined && (typeof jobId !== 'string' || !/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(jobId))) {
+    throw businessError('Mã hồ sơ đồng bộ không hợp lệ.');
+  }
   let result;
-  try { result = await syncOdooJobs({ statuses: ['PENDING', 'PENDING_RETRY', 'PENDING_MAPPING'], limit: 50, workshopId: _req.user.workshopId }); }
+  try { result = await syncOdooJobs({ statuses: ['PENDING', 'PENDING_RETRY', 'PENDING_MAPPING'], limit: jobId ? 1 : 50, workshopId: req.user.workshopId || DEFAULT_WORKSHOP_ID, jobId }); }
   catch (error) { return res.status(409).json({ error: error.message }); }
-  await createAudit({ actor: auditActor(_req.user), action: 'ODOO_SYNC_ATTEMPT', entity: 'odoo_sync_jobs', afterData: result });
+  await createAudit({ actor: auditActor(req.user), action: 'ODOO_SYNC_ATTEMPT', entity: 'odoo_sync_jobs', recordId: jobId, afterData: result });
   res.json(result);
 });
 
@@ -1620,6 +1626,7 @@ app.post('/api/:entity', requireAuth, requireEntity, async (req, res) => {
 
   if (entity === 'invoices') {
     value = await normalizeInvoice({ ...req.body, id: undefined, workshopId: wid }, wid);
+    for (const field of invoiceTaxPortalFields) delete value[field];
     value.paidAmount = 0; value.settledAmount = 0; value.openBalance = finiteAmount(value.total); value.paymentStatus = 'UNPAID';
     value.status = 'REVIEW_REQUIRED'; value.verification ||= 'Chờ rà soát thủ công';
     value.statusHistory = [{ status: value.status, at: new Date().toISOString(), actor: req.user.name, note: 'Tạo hóa đơn; chờ rà soát thủ công.' }];
@@ -1666,7 +1673,11 @@ app.post('/api/:entity', requireAuth, requireEntity, async (req, res) => {
   }
   if (['transactions', 'payments', 'invoices', 'stock-movements', 'labor-logs', 'payment-allocations', 'reconciliations'].includes(entity)) value.date = assertCalendarDate(value.date || businessDate(), 'Ngày chứng từ', true);
   if (entity === 'tax-periods') { assertCalendarDate(value.startDate, 'Ngày bắt đầu kỳ', true); assertCalendarDate(value.endDate, 'Ngày kết thúc kỳ', true); if (value.endDate < value.startDate) throw businessError('Nhập ngày bắt đầu/kết thúc kỳ hợp lệ.'); value.status = 'OPEN'; }
-  if (entity === 'reconciliations') value.status = 'UNRESOLVED';
+  if (entity === 'reconciliations') {
+    value.status = 'UNRESOLVED';
+    delete value.source;
+    delete value.transactionId;
+  }
   if (entity === 'cash-accounts') {
     value.openingBalance = Math.round(finiteAmount(value.openingBalance ?? 0));
     value.balance = value.openingBalance;
@@ -1802,7 +1813,13 @@ app.put('/api/:entity/:id', requireAuth, requireEntity, async (req, res) => {
       }
     }
 
-    if (entity === 'reconciliations') { if (before.status === 'MATCHED') throw businessError('Chủ xưởng cần mở lại đối soát trước khi sửa.', 409); value.status = 'UNRESOLVED'; }
+    if (entity === 'reconciliations') {
+      if (before.source === 'STATEMENT') throw businessError('Hãy hủy bản đối soát sao kê và nhập lại để đổi giao dịch đã khớp.', 409);
+      if (before.status === 'MATCHED') throw businessError('Chủ xưởng cần mở lại đối soát trước khi sửa.', 409);
+      value.status = 'UNRESOLVED';
+      delete value.source;
+      delete value.transactionId;
+    }
     if (entity === 'tax-periods') {
       if (req.body.status !== undefined && req.body.status !== before.status) return { status: 409, body: { error: 'Dùng thao tác khóa/mở kỳ để lưu lý do và audit log đầy đủ.' } };
       assertCalendarDate(value.startDate, 'Ngày bắt đầu kỳ', true);
@@ -1853,6 +1870,7 @@ app.put('/api/:entity/:id', requireAuth, requireEntity, async (req, res) => {
       const duplicate = liveRows(await listRecords(entity, wid, connection)).some((row) => row.id !== before.id && String(row.code || '').trim() && recordBusinessKey('invoices', row) === nextKey);
       if (duplicate) return { status: 409, body: { error: 'Số hóa đơn đã được sử dụng.' } };
       value.status = before.status; value.statusHistory = before.statusHistory || [];
+      for (const field of invoiceTaxPortalFields) value[field] = before[field];
       value.paidAmount = finiteAmount(before.paidAmount); value.openBalance = finiteAmount(value.total) - value.paidAmount; value.paymentStatus = before.paymentStatus || 'UNPAID';
     }
 
@@ -1900,6 +1918,12 @@ app.delete('/api/:entity/:id', requireAuth, requireEntity, async (req, res) => {
     if (!reason) throw businessError('Bắt buộc nhập lý do hủy.');
 
     let result;
+    if (['transactions', 'payments'].includes(entity)) {
+      const matches = liveRows(await listRecords('reconciliations', wid, connection));
+      if (matches.some((row) => row.source === 'STATEMENT' && (entity === 'payments' ? row.paymentId : row.transactionId) === before.id)) {
+        throw businessError('Hủy bản đối soát sao kê trước khi hủy chứng từ đã khớp.', 409);
+      }
+    }
     if (entity === 'transactions') {
       if (before.paymentId || before.allocationId) throw businessError('Hủy phiếu thanh toán hoặc gỡ phân bổ để điều chỉnh giao dịch liên kết.', 409);
       const pair = before.transferGroup
@@ -1951,6 +1975,41 @@ app.post('/api/:entity/:id/actions/:action', requireAuth, requireEntity, async (
   if (entity === 'quotations' && action === 'revise') return res.status(201).json(await reviseQuotation(id, auditActor(req.user),await normalizeQuotation(before,wid,{})));
   if (entity === 'payment-allocations' && action === 'unallocate') return res.json(await unallocatePayment(id, auditActor(req.user), req.body?.reason || req.body?.note));
   if (!active(before) && action !== 'unlock') throw businessError('Không thao tác chứng từ đã hủy.', 409);
+  if (entity === 'reconciliations' && before.source === 'STATEMENT') throw businessError('Hãy hủy bản đối soát sao kê và nhập lại để đổi giao dịch đã khớp.', 409);
+  if (action === 'simulate-code' && entity === 'invoices' && invoiceDirection(before) === 'OUTPUT') {
+    const saved = await transaction(wid, async (connection) => {
+      const invoice = await getRecordForUpdate(entity, id, wid, connection);
+      if (!invoice || !active(invoice) || invoiceDirection(invoice) !== 'OUTPUT') throw businessError('Chỉ cấp mã cho hóa đơn bán đang hoạt động.', 409);
+      if (invoice.mockTaxCode) throw businessError(`Hóa đơn đã có mã mô phỏng (${invoice.mockTaxCode}).`, 409);
+      await assertOpenPeriod(invoice, wid, connection);
+      const workshop = await getWorkshop(wid, connection);
+      const sentPayload = {
+        invoiceId: id, invoiceCode: invoice.code, invoiceDate: invoice.date,
+        sellerName: workshop?.name || req.user.workshopName || DEFAULT_WORKSHOP_NAME,
+        sellerTaxCode: workshop?.tax_id || '0316890123',
+        buyerName: invoice.counterparty || 'Khách hàng', buyerTaxCode: invoice.taxCode || '',
+        subtotal: invoice.subtotal || 0, taxAmount: invoice.taxAmount || 0, total: invoice.total || 0,
+      };
+      let responsePayload;
+      try {
+        ({ data: responsePayload } = await axios.post(`${taxApiUrl}/api/v1/invoices/issue`, sentPayload, { timeout: 5000 }));
+        if (!responsePayload.mockTaxCode) throw new Error('Missing tax code');
+      } catch {
+        throw businessError('Không nhận được mã từ Cổng Thuế mô phỏng.', 502);
+      }
+      const now = new Date().toISOString();
+      const value = await saveRecord(entity, {
+        ...invoice, status: 'DEMO_CODE_ISSUED', mockTaxCode: responsePayload.mockTaxCode,
+        tax_authority_code: responsePayload.mockTaxCode, simulatedAt: responsePayload.issuedAt,
+        verification: 'Đã mô phỏng',
+        taxPortalTrace: { endpoint: '/tax-portal/api/v1/invoices/issue', sentPayload, responsePayload, exchangedAt: now },
+        statusHistory: [...(invoice.statusHistory || []), { status: 'DEMO_CODE_ISSUED', at: now, actor: req.user.name, note: 'Đã mô phỏng' }],
+      }, req.user.id, wid, connection);
+      await createAudit({ actor: auditActor(req.user), action: 'SIMULATE-CODE', entity, recordId: id, workshopId: wid, beforeData: invoice, afterData: value, executor: connection });
+      return value;
+    });
+    return res.json(saved);
+  }
   let after = { ...before, workshopId: wid };
   let createdProduction = null;
   if (action === 'submit-for-approval' && entity === 'quotations' && before.status === 'DRAFT') {
@@ -1993,36 +2052,6 @@ app.post('/api/:entity/:id/actions/:action', requireAuth, requireEntity, async (
     createdProduction = { id: randomUUID(), code, quotationId: before.id, quotationCode: before.code, productName: before.title, customerName: before.customerName, quantity: finiteAmount(before.quantity), productId: targetProductId, bomId: before.bomId || null, bom: before.bom ? structuredClone(before.bom) : null, items: structuredClone(before.items || []), laborRate: finiteAmount(before.laborRate), plannedLaborHours: finiteAmount(before.laborHours)*finiteAmount(before.quantity), laborHours: 0, plannedMachineCost: finiteAmount(before.machineCost)*finiteAmount(before.quantity), costEstimate: finiteAmount(before.costEstimate)*finiteAmount(before.quantity), date: businessDate(), assignedTo: String(req.body?.assignedTo || ''), stage: 'Chờ phân công', progress: 0, status: 'DRAFT', dueDate: String(req.body?.dueDate || ''), workshopId: wid };
     after.productionOrderId = createdProduction.id; after.productionCreatedAt = new Date().toISOString();
   }
-  else if (action === 'simulate-code' && entity === 'invoices' && invoiceDirection(before) === 'OUTPUT') {
-    if (before.mockTaxCode) return res.status(409).json({ error: `Hóa đơn đã có mã mô phỏng (${before.mockTaxCode}). Không cấp lại mã trên cùng hóa đơn.` });
-    try {
-      const workshop = await getWorkshop(wid).catch(() => null);
-      const sentPayload = {
-        invoiceId: id,
-        invoiceCode: before.code,
-        invoiceDate: before.date,
-        sellerName: workshop?.name || req.user.workshopName || DEFAULT_WORKSHOP_NAME,
-        sellerTaxCode: workshop?.tax_id || '0316890123',
-        buyerName: before.counterparty || 'Khách hàng',
-        buyerTaxCode: before.taxCode || '',
-        subtotal: before.subtotal || 0,
-        taxAmount: before.taxAmount || 0,
-        total: before.total || 0,
-      };
-      const response = await axios.post(`${taxApiUrl}/api/v1/invoices/issue`, sentPayload, { timeout: 5000 });
-      after.status = 'DEMO_CODE_ISSUED';
-      after.mockTaxCode = response.data.mockTaxCode;
-      after.tax_authority_code = response.data.mockTaxCode;
-      after.simulatedAt = response.data.issuedAt;
-      after.verification = 'Đã mô phỏng';
-      after.taxPortalTrace = {
-        endpoint: '/tax-portal/api/v1/invoices/issue',
-        sentPayload,
-        responsePayload: response.data,
-        exchangedAt: new Date().toISOString(),
-      };
-    } catch { return res.status(502).json({ error: 'Không kết nối được Mock Tax API. Hóa đơn chưa được mô phỏng cấp mã.' }); }
-  }
   else if (action === 'classify' && entity === 'transactions') {
     if (!classificationCompatible(before.direction, req.body?.classification)) return res.status(400).json({ error: 'Nhóm phân loại không khớp chiều thu/chi. Chuyển tiền nội bộ cần tạo qua thao tác riêng.' });
     after.classification = req.body.classification; after.category = req.body.category || after.category; after.status = 'CONFIRMED'; after.classificationSource = 'MANUAL';
@@ -2063,22 +2092,66 @@ function importRowDuplicateKey(row) {
   return `${direction}|FP|${row.date || ''}|${Number(row.amount || 0)}|${String(row.description || '').trim().toLocaleLowerCase('vi')}`;
 }
 
+async function planStatementRows(rows, accountId, wid, executor = getPool()) {
+  const [transactions, reconciliations, payments] = await Promise.all([
+    listRecords('transactions', wid, executor),
+    listRecords('reconciliations', wid, executor),
+    listRecords('payments', wid, executor),
+  ]);
+  const accountRows = liveRows(transactions).filter((row) => row.accountId === accountId);
+  const matches = liveRows(reconciliations).filter((row) => row.accountId === accountId && row.source === 'STATEMENT');
+  const matchedIds = new Set(matches.map((row) => row.transactionId));
+  const seen = new Set([...accountRows.filter((row) => row.source === 'IMPORT'), ...matches].map(importRowDuplicateKey));
+  const paymentCodes = new Map(payments.map((row) => [row.id, row.code]));
+  const candidates = accountRows.filter((row) => row.source !== 'IMPORT' && !matchedIds.has(row.id));
+  return rows.map((row) => {
+    if (row.errors.length) return row;
+    const key = importRowDuplicateKey(row);
+    if (seen.has(key)) return { ...row, duplicate: true };
+    const sameDayAndDirection = candidates.filter((tx) => tx.date === row.date && tx.direction === row.direction);
+    const references = row.externalReference ? sameDayAndDirection.filter((tx) =>
+      [tx.externalReference, paymentCodes.get(tx.paymentId)].includes(row.externalReference)) : [];
+    const exact = references.length ? references : sameDayAndDirection.filter((tx) =>
+      (!row.externalReference || !tx.externalReference)
+      && importRowDuplicateKey({ ...tx, externalReference: '' }) === importRowDuplicateKey({ ...row, externalReference: '' }));
+    if (exact.length > 1) return { ...row, errors: ['Có nhiều giao dịch khớp; kiểm tra lại mã tham chiếu.'] };
+    const match = exact[0];
+    if (match && Number(match.amount) !== row.amount) return { ...row, errors: ['Mã tham chiếu khớp nhưng số tiền chênh lệch.'] };
+    if (match && matchedIds.has(match.id)) return { ...row, errors: ['Giao dịch đã được gợi ý cho một dòng sao kê khác.'] };
+    seen.add(key);
+    if (!match) return { ...row, duplicate: false };
+    matchedIds.add(match.id);
+    return { ...row, duplicate: false, matchId: match.id, matchLabel: match.description };
+  });
+}
+
 app.post('/api/import/transactions/preview', requireAuth, upload.single('file'), async (req, res) => {
   if (req.user.role === 'WORKSHOP' || !canEntity(req.user, 'transactions') || !canAct(req, 'create')) return res.status(403).json({ error: 'Không đủ quyền import sao kê.' });
   if (!req.file) return res.status(400).json({ error: 'Chọn file CSV hoặc XLSX.' });
   const extension = path.extname(req.file.originalname).toLowerCase();
   if (!['.csv', '.xlsx', '.xls'].includes(extension)) return res.status(415).json({ error: 'Chỉ hỗ trợ file CSV, XLS hoặc XLSX.' });
   let workbook;
-  try { workbook = XLSX.read(req.file.buffer, { type: 'buffer', cellDates: extension !== '.csv', raw: extension === '.csv' }); }
+  try {
+    const csv = extension === '.csv';
+    const utf8Csv = csv && isUtf8(req.file.buffer);
+    const source = utf8Csv ? req.file.buffer.toString('utf8').replace(/^\uFEFF/, '') : req.file.buffer;
+    workbook = XLSX.read(source, { type: utf8Csv ? 'string' : 'buffer', cellDates: !csv, raw: csv });
+  }
   catch { return res.status(400).json({ error: 'Không đọc được file. Hãy kiểm tra định dạng và thử lại.' }); }
   const wid = req.user.workshopId || DEFAULT_WORKSHOP_ID;
   const previewAccountId = String(req.body?.accountId || req.query?.accountId || '').trim();
+  const matchExisting = req.body?.matchExisting === 'true';
+  if (matchExisting) {
+    if (!canEntity(req.user, 'reconciliations') || !canAct(req, 'confirm')) throw businessError('Không đủ quyền đối soát sao kê.', 403);
+    const account = await getRecord('cash-accounts', previewAccountId, wid);
+    if (!account || !active(account) || account.status === 'INACTIVE') throw businessError('Chọn tài khoản tiền đang sử dụng.', 400);
+  }
   const numberFormat = ['AUTO', 'VN', 'US'].includes(String(req.body?.numberFormat || req.query?.numberFormat || 'AUTO').toUpperCase())
     ? String(req.body?.numberFormat || req.query?.numberFormat || 'AUTO').toUpperCase()
     : 'AUTO';
   const sheet = workbook.Sheets[workbook.SheetNames[0]];
   const sourceRows = XLSX.utils.sheet_to_json(sheet, { defval: '', raw: true });
-  const existing = liveRows(await listRecords('transactions', wid)).filter((item) => !previewAccountId || item.accountId === previewAccountId);
+  const existing = matchExisting ? [] : liveRows(await listRecords('transactions', wid)).filter((row) => !previewAccountId || row.accountId === previewAccountId);
   const seenKeys = new Set(existing.map((item) => importRowDuplicateKey(item)));
   const rows = [];
   for (const [index, row] of sourceRows.entries()) {
@@ -2116,8 +2189,13 @@ app.post('/api/import/transactions/preview', requireAuth, upload.single('file'),
     rows.push(await classifyWithRules(candidate, wid));
   }
   const importId = randomUUID();
-  await getPool().query('INSERT INTO imports (id, workshop_id, actor_id, original_name, preview_data, status) VALUES (?,?,?,?,?,?)', [importId, wid, req.user.id, req.file.originalname, JSON.stringify(rows), 'PENDING']);
-  res.json({ importId, fileName: req.file.originalname, total: rows.length, duplicateCount: rows.filter((row) => row.duplicate).length, errorCount: rows.filter((row) => row.errors.length).length, rows: rows.slice(0, 100) });
+  const planned = matchExisting ? await planStatementRows(rows, previewAccountId, wid) : rows;
+  const preview = matchExisting ? {
+    accountId: previewAccountId, rows,
+    planned: planned.map(({ matchId, duplicate, errors }) => ({ matchId, duplicate, errorCount: errors.length })),
+  } : rows;
+  await getPool().query('INSERT INTO imports (id, workshop_id, actor_id, original_name, preview_data, status) VALUES (?,?,?,?,?,?)', [importId, wid, req.user.id, req.file.originalname, JSON.stringify(preview), 'PENDING']);
+  res.json({ importId, fileName: req.file.originalname, total: planned.length, duplicateCount: planned.filter((row) => row.duplicate).length, matchedCount: planned.filter((row) => row.matchId).length, errorCount: planned.filter((row) => row.errors.length).length, rows: planned.slice(0, 100) });
 });
 app.post('/api/import/transactions/:importId/commit', requireAuth, async (req, res) => {
   if (req.user.role === 'WORKSHOP' || !canEntity(req.user, 'transactions') || !canAct(req, 'create')) return res.status(403).json({ error: 'Không đủ quyền import sao kê.' });
@@ -2129,32 +2207,56 @@ app.post('/api/import/transactions/:importId/commit', requireAuth, async (req, r
     const [imports] = await connection.query('SELECT preview_data, status FROM imports WHERE id = ? AND actor_id = ? AND workshop_id = ? FOR UPDATE', [req.params.importId, req.user.id, wid]);
     if (!imports[0]) throw businessError('Không tìm thấy phiên import hoặc phiên đã hết hạn.', 404);
     if (imports[0].status === 'COMMITTED') throw businessError('Phiên import này đã được ghi sổ trước đó.', 409);
-    const rows = decodeData(imports[0].preview_data);
+    const preview = decodeData(imports[0].preview_data);
+    const accountScoped = !Array.isArray(preview);
+    if (accountScoped && preview.accountId !== accountId) throw businessError('Hãy xem trước sao kê với tài khoản đã chọn.', 409);
+    if (accountScoped && (!canEntity(req.user, 'reconciliations') || !canAct(req, 'confirm'))) throw businessError('Không đủ quyền đối soát sao kê.', 403);
     const account = await getRecordForUpdate('cash-accounts', accountId, wid, connection);
     if (!account) throw businessError('Không tìm thấy tài khoản tiền đã chọn.', 404);
     if (!active(account) || account.status === 'INACTIVE') throw businessError('Tài khoản tiền đã ngừng sử dụng; không thể nhập sao kê.', 409);
-    const currentInAccount = liveRows(await listRecords('transactions', wid, connection)).filter((item) => item.accountId === account.id);
+    const rows = accountScoped ? await planStatementRows(preview.rows, accountId, wid, connection) : preview;
+    if (accountScoped && rows.some((row, index) => row.matchId !== preview.planned[index].matchId
+      || row.duplicate !== preview.planned[index].duplicate || row.errors.length !== preview.planned[index].errorCount)) {
+      throw businessError('Dữ liệu đối soát vừa thay đổi. Hãy xem trước sao kê lại.', 409);
+    }
+    const currentInAccount = accountScoped ? [] : liveRows(await listRecords('transactions', wid, connection)).filter((item) => item.accountId === account.id);
     const seenKeys = new Set(currentInAccount.map((item) => importRowDuplicateKey(item)));
     const inserted = [];
+    let matchedCount = 0;
     let skippedDuplicates = 0;
     let skippedInvalid = 0;
     for (const row of rows) {
       if (row.errors?.length) { skippedInvalid += 1; continue; }
       const key = importRowDuplicateKey(row);
-      const duplicate = seenKeys.has(key);
-      if (duplicate && !includeDuplicates) { skippedDuplicates += 1; continue; }
+      const duplicate = accountScoped ? row.duplicate : seenKeys.has(key);
+      if (duplicate && (accountScoped || !includeDuplicates)) { skippedDuplicates += 1; continue; }
       seenKeys.add(key);
+      if (row.matchId) {
+        const tx = await getRecord('transactions', row.matchId, wid, connection);
+        const reconciliation = await saveRecord('reconciliations', {
+          code: `DS-${randomUUID().slice(0, 8).toUpperCase()}`, source: 'STATEMENT', transactionId: tx.id,
+          paymentId: tx.paymentId || null, accountId, date: row.date, period: row.date.slice(0, 7),
+          counterparty: tx.counterparty || account.name, direction: row.direction, amount: row.amount,
+          externalReference: row.externalReference, description: row.description,
+          invoiceAmount: row.amount, paymentAmount: Number(tx.amount), status: 'MATCHED',
+          note: row.description, confirmedBy: req.user.name, confirmedAt: new Date().toISOString(),
+        }, req.user.id, wid, connection);
+        await createAudit({ actor: auditActor(req.user), action: 'STATEMENT_MATCHED', entity: 'reconciliations', recordId: reconciliation.id, workshopId: wid, afterData: reconciliation, executor: connection });
+        matchedCount += 1;
+        continue;
+      }
       const value = { ...row, id: randomUUID(), source: 'IMPORT', accountId, accountName: account.name, importedAt: new Date().toISOString(), duplicate: false, workshopId: wid };
       const savedRow = await saveRecord('transactions', value, req.user.id, wid, 'LOCAL_DEMO', connection);
       inserted.push(savedRow);
       await updateCashAccount(connection, req.user.id, { accountId, delta: row.direction === 'INCOME' ? row.amount : -row.amount }, wid);
     }
-    const resultPayload = { createdCount: inserted.length, skippedDuplicates, skippedInvalid, records: inserted };
-    await connection.query('UPDATE imports SET status = ?, result_data = CAST(? AS JSON) WHERE id = ? AND workshop_id = ?', ['COMMITTED', JSON.stringify({ createdCount: inserted.length, skippedDuplicates, skippedInvalid, accountId }), req.params.importId, wid]);
+    const counts = { createdCount: inserted.length, matchedCount, skippedDuplicates, skippedInvalid };
+    const resultPayload = { ...counts, records: inserted };
+    await connection.query('UPDATE imports SET status = ?, result_data = CAST(? AS JSON) WHERE id = ? AND workshop_id = ?', ['COMMITTED', JSON.stringify({ ...counts, accountId }), req.params.importId, wid]);
     if (inserted.some((item) => item.classification === 'UNCLASSIFIED')) {
       await saveRecord('alerts', { type: 'MEDIUM', title: 'Giao dịch sao kê cần phân loại', description: `${inserted.filter((item) => item.classification === 'UNCLASSIFIED').length} dòng import đang chờ người dùng rà soát.`, reference: req.params.importId, status: 'OPEN', createdAt: new Date().toISOString(), workshopId: wid }, req.user.id, wid, 'LOCAL_DEMO', connection);
     }
-    await createAudit({ actor: auditActor(req.user), action: 'STATEMENT_IMPORTED', entity: 'transactions', workshopId: wid, afterData: { createdCount: inserted.length, skippedDuplicates, skippedInvalid, accountId, workshopId: wid }, executor: connection });
+    await createAudit({ actor: auditActor(req.user), action: 'STATEMENT_IMPORTED', entity: 'transactions', workshopId: wid, afterData: { ...counts, accountId, workshopId: wid }, executor: connection });
     return resultPayload;
   });
   res.json(outcome);

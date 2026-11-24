@@ -75,22 +75,37 @@ app.get('/', (req, res) => {
         <input id="codeInput" placeholder="Dán Mã CQT vào đây (VD: C26-XXXX-XXXXXXXX)" autofocus />
         <button type="submit">Tra cứu hóa đơn</button>
       </form>
-      <div id="verifyResult"></div>
+      <div id="verifyResult" aria-live="polite"></div>
     </div>
   </main>
   <script>
     const fmtMoney = (n) => new Intl.NumberFormat('vi-VN').format(Number(n || 0)) + ' ₫';
+    function asText(value) {
+      const element = document.createElement('span');
+      element.textContent = String(value ?? '');
+      return element.innerHTML;
+    }
     async function verifyCode() {
       const code = document.getElementById('codeInput').value.trim();
       const box = document.getElementById('verifyResult');
       if (!code) return;
-      const res = await fetch('/api/tax/invoice/verify/' + encodeURIComponent(code));
-      const json = await res.json();
-      if (!res.ok || !json.success || !json.data) {
-        box.innerHTML = '<div class="error-box"><b>Không tìm thấy hóa đơn:</b> ' + (json.message || 'Mã CQT không tồn tại trên hệ thống.') + '</div>';
+      box.textContent = 'Đang tra cứu…';
+      let res, json;
+      try {
+        res = await fetch('api/tax/invoice/verify/' + encodeURIComponent(code));
+        json = await res.json();
+      } catch {
+        box.textContent = 'Không kết nối được Cổng Thuế mô phỏng. Hãy thử lại.';
         return;
       }
-      const d = json.data;
+      if (!res.ok || !json.success || !json.data) {
+        box.innerHTML = '<div class="error-box"><b>Không tìm thấy hóa đơn:</b> ' + asText(json.message || 'Mã CQT không tồn tại trên hệ thống.') + '</div>';
+        return;
+      }
+      const d = { ...json.data };
+      for (const field of ['taxAuthorityCode', 'invoiceNumber', 'invoiceDate', 'sellerName', 'sellerTaxCode', 'buyerName']) {
+        d[field] = asText(d[field]);
+      }
       box.innerHTML = \`
         <div class="result-box">
           <div style="display:flex;justify-content:space-between;align-items:center">
