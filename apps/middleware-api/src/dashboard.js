@@ -108,7 +108,7 @@ export function dashboardSnapshot(data, query = {}, integration = {}) {
       pendingOdoo: integration.pendingOdoo || 0,
     },
     production: all('production-orders').filter((row) => ['DRAFT', 'IN_PROGRESS'].includes(row.status)).slice(0, 4),
-    lowStock: all('materials').filter((row) => number(row.stock) <= number(row.minStock)).slice(0, 5),
+    lowStock: all('materials').filter((row) => row.trackInventory !== false && row.status !== 'INACTIVE' && number(row.minStock) > 0 && number(row.stock) <= number(row.minStock)).slice(0, 5),
     recentDocuments, recentTransactions: relevant.slice(0, 5), quotations: (pendingQuotes.length ? pendingQuotes : approvedQuotes).slice(0, 4), invoices: periodInvoices.slice(0, 4),
     period: period ? { id: period.id, name: period.name, status: period.status, startDate: period.startDate, endDate: period.endDate } : { name: 'Kỳ chưa thiết lập', status: 'OPEN' },
     integrations: integration, alerts: all('alerts').filter((row) => row.status === 'OPEN').slice(0, 5), dataMode: 'DEMO',

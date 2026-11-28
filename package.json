@@ -21,9 +21,12 @@
     "test:export": "node test-export.mjs",
     "test:currency": "node apps/middleware-api/test-odoo-currency.js",
     "configure:odoo-vnd": "node apps/middleware-api/configure-odoo-vnd.js",
-    "test:review-fixes": "node apps/middleware-api/test-review-fixes.js"
+    "test:review-fixes": "node apps/middleware-api/test-review-fixes.js",
+    "test:warehouse-workshop": "node apps/middleware-api/test-warehouse-workshop.js",
+    "test:warehouse-workshop:ui": "node apps/middleware-api/test-warehouse-workshop-ui.js"
   },
   "devDependencies": {
-    "concurrently": "^9.1.2"
+    "concurrently": "^9.1.2",
+    "playwright-core": "1.57.0"
   }
 }

@@ -1,0 +1,47 @@
+{
+  "base": "http://127.0.0.1:3006/api",
+  "tag": "WW-1795865335092",
+  "at": "2026-11-28T11:28:57.872Z",
+  "results": [
+    {
+      "name": "Create isolated company and log in as OWNER, WAREHOUSE and two WORKSHOP workers",
+      "result": "PASS"
+    },
+    {
+      "name": "Warehouse receipt links purchase invoice and posts exact stock quantity/value",
+      "result": "PASS"
+    },
+    {
+      "name": "ACCEPTED conversion assigns worker, preserves BOM and is visible to warehouse and assigned worker",
+      "result": "PASS"
+    },
+    {
+      "name": "WAREHOUSE and WORKSHOP cannot access financial endpoints or another worker order",
+      "result": "PASS"
+    },
+    {
+      "name": "ISSUE decreases inventory and immediately updates order material cost",
+      "result": "PASS"
+    },
+    {
+      "name": "Low stock is visible in both worker material feeds and owner dashboard; inactive/non-stock materials excluded",
+      "result": "PASS"
+    },
+    {
+      "name": "RETURN restores original issue value and reference survives worker API redaction",
+      "result": "PASS"
+    },
+    {
+      "name": "WASTE updates stock value and order cost; cancelling latest movement restores both",
+      "result": "PASS"
+    },
+    {
+      "name": "Worker updates stage/progress and records actual hours at approved rate",
+      "result": "PASS"
+    },
+    {
+      "name": "Completion waits for warehouse acceptance; finished receipt capitalizes exact production cost once",
+      "result": "PASS"
+    }
+  ]
+}

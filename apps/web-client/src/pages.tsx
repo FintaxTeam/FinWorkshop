@@ -58,6 +58,7 @@ function ResourcePage({ entity, title, columns, fields, actions, toolbar, rowExt
   const [openedView, setOpenedView] = useState('');
   const [cancelTarget, setCancelTarget] = useState<Row | null>(null), [paymentInvoice, setPaymentInvoice] = useState<Row | null>(null), [actionDialog, setActionDialog] = useState<{ row: Row; item: Action } | null>(null);
   const [formLookups, setFormLookups] = useState<Record<string, Row[]>>({});
+  const [productionQuote, setProductionQuote] = useState<Row | null>(null);
   useEffect(() => { const sources: Record<string,string[]> = { reconciliations:['invoices','payments'], 'stock-movements':['materials','production-orders'], 'production-orders':['workshop-members','products','boms'] }; const needed = sources[entity]; if (needed) void Promise.all(needed.map(async (name) => [name,(await getRecords<Row>(name)).filter((row) => !['INACTIVE', 'CANCELLED'].includes(row.status || ''))] as const)).then((rows) => setFormLookups(Object.fromEntries(rows))).catch(() => undefined); }, [entity]);
   const [openingPartner,setOpeningPartner]=useState<Row|null>(null);
   const [allocateInvoice, setAllocateInvoice] = useState<string | null>(null);
@@ -100,13 +101,14 @@ function ResourcePage({ entity, title, columns, fields, actions, toolbar, rowExt
     }
     catch (error) { throw new Error(messageOf(error)); } finally { setBusy(false); }
   };
-  const perform = async (row: Row, item: Action, note = '') => {
+  const perform = async (row: Row, item: Action, note = '', data: Record<string, unknown> = {}) => {
     if (pendingActionRef.current) return;
     pendingActionRef.current = true;
     setPendingAction(`${row.id}:${item.action}`);
     try {
-      const result = await actionRecord<Row>(entity, row.id, item.action, { note });
+      const result = await actionRecord<Row>(entity, row.id, item.action, { ...data, note });
       await reload();
+      setDetail(current => current?.id === row.id ? result : current);
       if (item.action === 'revise') { setDetail(null); setEditing(result); }
       let copied = false;
       if (item.action === 'simulate-code' && result.mockTaxCode) {
@@ -127,6 +129,16 @@ function ResourcePage({ entity, title, columns, fields, actions, toolbar, rowExt
   };
   const run = async (row: Row,item: Action) => {
     if (pendingActionRef.current) return;
+    if (item.action === 'create-production') {
+      try {
+        const members = (await getRecords<Row>('workshop-members')).filter(member => member.role === 'WORKSHOP');
+        if (!members.length) throw new Error(isEn ? 'Add an active workshop worker before assigning production.' : 'Cần thêm thợ xưởng đang hoạt động trước khi phân công sản xuất.');
+        setFormLookups(current => ({ ...current, 'workshop-members': members }));
+        setDetail(null);
+        setProductionQuote(row);
+      } catch (error) { toast(messageOf(error), 'error'); }
+      return;
+    }
     if (['reject','unlock','reopen','lock','complete'].includes(item.action)) { setActionDialog({ row,item }); return; }
     try { await perform(row,item); } catch (error) { toast(messageOf(error),'error'); }
   };
@@ -153,6 +165,10 @@ function ResourcePage({ entity, title, columns, fields, actions, toolbar, rowExt
   {paymentInvoice && <PaymentFromInvoice invoice={paymentInvoice} onClose={() => setPaymentInvoice(null)} onSaved={reload}/>}
   {cancelTarget && <CancelDocument entity={entity} record={cancelTarget} onClose={() => setCancelTarget(null)} onSaved={async () => { setDetail(null); await reload(); window.dispatchEvent(new Event('fintax:records-changed')); toast(isEn ? 'Record cancelled.' : 'Đã hủy giấy tờ.'); }}/>}
   {actionDialog && <RecordModal title={t(actionDialog.item.label)} busy={pendingAction !== null} fields={[{ name:'note',label:actionDialog.item.action === 'reject' ? (isEn ? 'Rejection reason' : 'Lý do từ chối') : actionDialog.item.action === 'lock' ? (isEn ? 'Lock notes' : 'Ghi chú chốt sổ') : actionDialog.item.action === 'complete' ? (isEn ? 'Completion note / variance reason' : 'Ghi chú / lý do chênh lệch công thức làm') : (isEn ? 'Reopen reason' : 'Lý do mở lại'),type:'textarea',required:!['lock','complete'].includes(actionDialog.item.action),wide:true }]} onClose={() => setActionDialog(null)} onSubmit={async (value) => { await perform(actionDialog.row,actionDialog.item,String(value.note || '')); setActionDialog(null); }}/>}
+  {productionQuote && <RecordModal title={`Chuyển thành lệnh sản xuất · ${productionQuote.code}`} busy={pendingAction !== null} fields={[
+    { name: 'assignedTo', label: isEn ? 'Workshop worker' : 'Thợ xưởng phụ trách', type: 'select', required: true, options: (formLookups['workshop-members'] || []).map(member => ({ value: member.id, label: member.name })) },
+    { name: 'dueDate', label: isEn ? 'Due date' : 'Hạn hoàn thành', type: 'date' },
+  ]} onClose={() => setProductionQuote(null)} onSubmit={async value => { await perform(productionQuote, { action: 'create-production', label: 'Chuyển thành lệnh sản xuất' }, '', value); setProductionQuote(null); }}/>}
   </>;
 }
 
@@ -372,7 +388,7 @@ export function ReconciliationPage() {
 
 export function InventoryPage() {
   const { isEn } = useLanguage();
-  return <ResourcePage entity="stock-movements" title={isEn ? 'Warehouse & Stock' : 'Kho'} description={isEn ? 'Track stock movements, deliveries, and material scrap for workshop orders.' : 'Theo dõi xuất, trả và hao hụt vật tư theo từng việc làm.'} icon={<Boxes size={18} />} columns={[{ key: 'code', label: isEn ? 'Ticket Code' : 'Mã phiếu' }, { key: 'materialName', label: isEn ? 'Material' : 'Vật tư' }, { key: 'type', label: isEn ? 'Movement Type' : 'Loại phiếu' }, { key: 'quantity', label: isEn ? 'Quantity' : 'Số lượng' }, { key: 'productionOrderId', label: isEn ? 'Workshop Order' : 'Việc làm' }, { key: 'date', label: isEn ? 'Date' : 'Ngày', format: 'date' }, { key: 'status', label: isEn ? 'Status' : 'Trạng thái', format: 'status' }]} fields={[{ name: 'code', label: isEn ? 'Ticket Code' : 'Mã phiếu', required: true }, { name: 'materialName', label: isEn ? 'Material' : 'Vật tư', required: true }, { name: 'type', label: isEn ? 'Type' : 'Loại', type: 'select', required: true, options: [{ value: 'ISSUE', label: isEn ? 'Production Issue' : 'Xuất vật tư' }, { value: 'RETURN', label: isEn ? 'Warehouse Return' : 'Trả vật tư' }, { value: 'WASTE', label: isEn ? 'Scrap / Loss' : 'Hao hụt/hỏng' }] }, { name: 'quantity', label: isEn ? 'Quantity' : 'Số lượng', type: 'number', required: true, min: 0 }, { name: 'productionOrderId', label: isEn ? 'Order Code' : 'Mã việc làm' }, { name: 'date', label: isEn ? 'Date' : 'Ngày', type: 'date', required: true }, { name: 'note', label: isEn ? 'Notes' : 'Ghi chú', type: 'textarea', wide: true }]} />;
+  return <ResourcePage entity="stock-movements" title={isEn ? 'Warehouse & Stock' : 'Kho'} description={isEn ? 'Track stock movements, deliveries, and material scrap for workshop orders.' : 'Theo dõi xuất, trả và hao hụt vật tư theo từng việc làm.'} icon={<Boxes size={18} />} columns={[{ key: 'code', label: isEn ? 'Ticket Code' : 'Mã phiếu' }, { key: 'materialName', label: isEn ? 'Material' : 'Vật tư' }, { key: 'type', label: isEn ? 'Movement Type' : 'Loại phiếu' }, { key: 'quantity', label: isEn ? 'Quantity' : 'Số lượng' }, { key: 'productionOrderCode', label: isEn ? 'Workshop Order' : 'Việc làm' }, { key: 'date', label: isEn ? 'Date' : 'Ngày', format: 'date' }, { key: 'status', label: isEn ? 'Status' : 'Trạng thái', format: 'status' }]} fields={[{ name: 'code', label: isEn ? 'Ticket Code' : 'Mã phiếu', required: true }, { name: 'materialName', label: isEn ? 'Material' : 'Vật tư', required: true }, { name: 'type', label: isEn ? 'Type' : 'Loại', type: 'select', required: true, options: [{ value: 'ISSUE', label: isEn ? 'Production Issue' : 'Xuất vật tư' }, { value: 'RETURN', label: isEn ? 'Warehouse Return' : 'Trả vật tư' }, { value: 'WASTE', label: isEn ? 'Scrap / Loss' : 'Hao hụt/hỏng' }] }, { name: 'quantity', label: isEn ? 'Quantity' : 'Số lượng', type: 'number', required: true, min: 0 }, { name: 'productionOrderId', label: isEn ? 'Order Code' : 'Mã việc làm' }, { name: 'date', label: isEn ? 'Date' : 'Ngày', type: 'date', required: true }, { name: 'note', label: isEn ? 'Notes' : 'Ghi chú', type: 'textarea', wide: true }]} />;
 }
 
 function availableCashAccounts(rows: Row[]) {
