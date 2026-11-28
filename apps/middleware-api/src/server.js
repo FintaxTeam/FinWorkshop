@@ -20,7 +20,7 @@ import { normalizeInvoice, updateInvoicePartner, allocatePayment, unallocatePaym
 import { buildBooks } from './ledgers.js';
 import { dashboardSnapshot } from './dashboard.js';
 import { recordRevision, assertOpenPeriod } from './db.js';
-import { validateMaster, normalizeBom, normalizeQuotation, createOpeningBalance, createStockMovement, cancelStockMovement, productionAction, operationalView } from './operations.js';
+import { validateMaster, normalizeBom, normalizeQuotation, createOpeningBalance, createStockMovement, cancelStockMovement, productionAction, operationalView, refreshProductionCosts } from './operations.js';
 import { companyForWorkshop,provisionCompany } from './odoo-company.js';
 import {migrateBaselines} from './migrate-baselines.js';
 import { buildSmeReport } from './sme-reports.js';
@@ -1526,8 +1526,8 @@ app.get('/api/reports/books', requireAuth, async (req, res) => {
 
 app.get('/api/workshop-members', requireAuth, async (req, res) => {
   if (!canEntity(req.user, 'production-orders') || !canAct(req, 'read')) return res.status(403).json({ error: 'Không có quyền xem người phụ trách.' });
-  const [rows] = await getPool().query("SELECT id, full_name FROM users WHERE workshop_id = ? AND active = TRUE AND approval_status = 'APPROVED' ORDER BY full_name", [req.user.workshopId || DEFAULT_WORKSHOP_ID]);
-  res.json(rows.map((row) => ({ id: row.id, name: row.full_name })));
+  const [rows] = await getPool().query("SELECT id, full_name, role FROM users WHERE workshop_id = ? AND active = TRUE AND approval_status = 'APPROVED' ORDER BY full_name", [req.user.workshopId || DEFAULT_WORKSHOP_ID]);
+  res.json(rows.map((row) => ({ id: row.id, name: row.full_name, role: row.role })));
 });
 
 app.get('/api/:entity/:id/details', requireAuth, requireEntity, async (req, res) => {
@@ -1538,11 +1538,11 @@ app.get('/api/:entity/:id/details', requireAuth, requireEntity, async (req, res)
   if (['WORKSHOP','WAREHOUSE'].includes(req.user.role)) {
     const job = entity === 'production-orders' ? record : record.productionOrderId ? await getRecord('production-orders', record.productionOrderId, wid) : null;
     if (req.user.role === 'WORKSHOP' && entity !== 'materials' && (!job || ![req.user.id, req.user.name].includes(job.assignedTo))) return res.status(403).json({ error: 'Bạn chỉ được xem lệnh và chứng từ được phân công.' });
-    const fields = ['materials','products'].includes(entity) ? ['id','code','name','unit','stock','minStock','category','trackInventory'] : entity === 'production-orders' ? ['id','code','productId','bom','productName','quantity','stage','progress','laborHours','dueDate','status','assignedTo'] : entity === 'labor-logs' ? ['id','productionOrderId','employeeName','stage','hours','date','note'] : ['id','code','materialId','materialName','quantity','unit','type','productionOrderId','date','status','note'];
+    const fields = ['materials','products'].includes(entity) ? ['id','code','name','unit','stock','minStock','category','trackInventory','status'] : entity === 'production-orders' ? ['id','code','productId','bom','productName','customerName','quantity','stage','progress','laborHours','plannedLaborHours','dueDate','status','assignedTo','quotationCode','finishedReceiptId'] : entity === 'labor-logs' ? ['id','productionOrderId','employeeName','stage','hours','date','note'] : ['id','code','materialId','productId','materialName','quantity','unit','type','productionOrderId','sourceProductionOrderId','sourceIssueId','invoiceId','invoiceLineIndex','date','status','note'];
     record = Object.fromEntries(fields.filter((key) => record[key] !== undefined).map((key) => [key, record[key]]));
   }
   if (['WORKSHOP','WAREHOUSE'].includes(req.user.role) && ['production-orders','stock-movements','labor-logs'].includes(entity)) record=operationalView(entity,record,req.user.role);
-  const refIds = [...new Set(['counterpartyId', 'customerId', 'supplierId', 'productionOrderId', 'paymentId', 'invoiceId', 'accountId', 'quotationId', 'materialId', 'bomId', 'parentQuoteId'].map((key) => record[key]).filter(Boolean))];
+  const refIds = [...new Set(['counterpartyId', 'customerId', 'supplierId', 'productionOrderId', 'sourceProductionOrderId', 'sourceIssueId', 'paymentId', 'invoiceId', 'accountId', 'quotationId', 'materialId', 'bomId', 'parentQuoteId'].map((key) => record[key]).filter(Boolean))];
   const [references] = refIds.length ? await getPool().query('SELECT entity, record_id, data FROM records WHERE workshop_id = ? AND record_id IN (?)', [wid, refIds]) : [[]];
   const lookup = Object.fromEntries(references.map((row) => { const value = decodeData(row.data); return [row.record_id, { code: value.code, name: value.name || value.productName || value.counterparty, taxCode: value.taxCode }]; }));
   const [history] = await getPool().query('SELECT id, actor_name, actor_role, action, reason, created_at FROM audit_logs WHERE workshop_id = ? AND entity = ? AND record_id = ? ORDER BY created_at DESC LIMIT 100', [wid, entity, id]);
@@ -1569,16 +1569,14 @@ app.get('/api/:entity', requireAuth, requireEntity, async (req, res) => {
     const jobs = await listRecords('production-orders', wid);
     const assignedIds = new Set(jobs.filter((job) => job.assignedTo === req.user.name || job.assignedTo === req.user.id).map((job) => job.id));
     rows = rows.filter((row) => assignedIds.has(row.productionOrderId));
-    if (req.params.entity === 'labor-logs') rows = rows.map(({ id, productionOrderId, employeeName, stage, hours, date, note }) => ({ id, productionOrderId, employeeName, stage, hours, date, note }));
-    else rows = rows.map(({ id, code, materialId, materialName, quantity, unit, type, productionOrderId, date, status, note, attachmentName }) => ({ id, code, materialId, materialName, quantity, unit, type, productionOrderId, date, status, note, attachmentName }));
   }
-  if (['WORKSHOP','WAREHOUSE'].includes(req.user.role) && ['materials','products'].includes(req.params.entity)) rows = rows.map(({ id, code, name, unit, stock, minStock, category, trackInventory }) => ({ id, code, name, unit, stock, minStock, category, trackInventory }));
-  const referenceKeys = { invoiceId: 'invoiceCode', paymentId: 'paymentCode', productionOrderId: 'productionOrderCode', quotationId: 'quotationCode', materialId: 'materialCode', accountId: 'accountName', bomId: 'bomCode', parentQuoteId: 'parentQuoteCode', counterpartyId: 'counterparty' };
+  if (['WORKSHOP','WAREHOUSE'].includes(req.user.role) && ['materials','products'].includes(req.params.entity)) rows = rows.map(({ id, code, name, unit, stock, minStock, category, trackInventory, status }) => ({ id, code, name, unit, stock, minStock, category, trackInventory, status }));
+  const referenceKeys = { invoiceId: 'invoiceCode', paymentId: 'paymentCode', productionOrderId: 'productionOrderCode', sourceProductionOrderId: 'sourceProductionOrderCode', quotationId: 'quotationCode', materialId: 'materialCode', accountId: 'accountName', bomId: 'bomCode', parentQuoteId: 'parentQuoteCode', counterpartyId: 'counterparty' };
   const referenceIds = [...new Set(rows.flatMap((row) => Object.keys(referenceKeys).map((key) => row[key]).filter(Boolean)))];
   if (referenceIds.length) {
     const [references] = await getPool().query('SELECT record_id, data FROM records WHERE workshop_id = ? AND record_id IN (?)', [wid, referenceIds]);
     const lookup = new Map(references.map((row) => [row.record_id, decodeData(row.data)]));
-    rows = rows.map((row) => { const value = { ...row }; for (const [key, label] of Object.entries(referenceKeys)) { const ref = lookup.get(row[key]); if (ref) value[label] = label === 'accountName' || label === 'counterparty' ? ref.name : ref.code || ref.name || ref.productName; } return value; });
+    rows = rows.map((row) => { const value = { ...row }; for (const [key, label] of Object.entries(referenceKeys)) { const ref = lookup.get(row[key]); if (ref) value[label] = label === 'accountName' || label === 'counterparty' ? ref.name : ref.code || ref.name || ref.productName; } if (value.sourceProductionOrderCode && !value.productionOrderCode) value.productionOrderCode = value.sourceProductionOrderCode; return value; });
   }
   if (req.user.role === 'WAREHOUSE' && req.params.entity === 'production-orders') rows=rows.map(({laborRate,costEstimate,plannedMachineCost,totalCost,unitCost,...row})=>({...row,bom:row.bom?{...row.bom,items:(row.bom.items||[]).map(({unitCost,amount,...item})=>item),laborRate:undefined,materialCost:undefined,machineCost:undefined}:null}));
   rows=rows.filter(row=>row.status!=='DEMO_ARCHIVED');
@@ -1737,7 +1735,7 @@ app.post('/api/:entity', requireAuth, requireEntity, async (req, res) => {
         if (hours > 24 || daily+hours>24) throw businessError('Tổng giờ công của một người trong ngày không quá 24 giờ.');
         value.hourlyRate = req.user.role === 'WORKSHOP' ? approvedRate : finiteAmount(value.hourlyRate ?? job.laborRate); value.employeeName = req.user.name; value.date ||= businessDate();
         const row = await saveRecord(entity, value, req.user.id, wid, 'LOCAL_DEMO', connection);
-        await saveRecord('production-orders', { ...job, laborHours: finiteAmount(job.laborHours) + hours, workshopId: wid }, req.user.id, wid, 'LOCAL_DEMO', connection);
+        await refreshProductionCosts(connection, { ...job, laborHours: finiteAmount(job.laborHours) + hours, workshopId: wid }, auditActor(req.user));
         return row;
       }
     });
@@ -2047,9 +2045,9 @@ app.post('/api/:entity/:id/actions/:action', requireAuth, requireEntity, async (
       if (targetProductId && bomProductId && targetProductId !== bomProductId) throw businessError('Công thức làm (BOM) không khớp sản phẩm của báo giá.');
     }
     if (req.body?.dueDate !== undefined && String(req.body.dueDate || '').trim() !== '') assertCalendarDate(String(req.body.dueDate), 'Hạn hoàn thành', true);
-    if(req.body.assignedTo){const [assigned]=await getPool().query('SELECT id FROM users WHERE workshop_id=? AND active=TRUE AND (id=? OR full_name=?)',[wid,req.body.assignedTo,req.body.assignedTo]);if(!assigned[0])throw businessError('Người phụ trách không thuộc doanh nghiệp.');}
+    if(req.body.assignedTo){const [assigned]=await getPool().query("SELECT id FROM users WHERE workshop_id=? AND active=TRUE AND approval_status='APPROVED' AND role='WORKSHOP' AND (id=? OR full_name=?)",[wid,req.body.assignedTo,req.body.assignedTo]);if(!assigned[0])throw businessError('Chọn thợ xưởng đang hoạt động trong doanh nghiệp.');}
     const code = `SX-${new Date().getFullYear()}-${randomUUID().replaceAll('-', '').slice(0, 6).toUpperCase()}`;
-    createdProduction = { id: randomUUID(), code, quotationId: before.id, quotationCode: before.code, productName: before.title, customerName: before.customerName, quantity: finiteAmount(before.quantity), productId: targetProductId, bomId: before.bomId || null, bom: before.bom ? structuredClone(before.bom) : null, items: structuredClone(before.items || []), laborRate: finiteAmount(before.laborRate), plannedLaborHours: finiteAmount(before.laborHours)*finiteAmount(before.quantity), laborHours: 0, plannedMachineCost: finiteAmount(before.machineCost)*finiteAmount(before.quantity), costEstimate: finiteAmount(before.costEstimate)*finiteAmount(before.quantity), date: businessDate(), assignedTo: String(req.body?.assignedTo || ''), stage: 'Chờ phân công', progress: 0, status: 'DRAFT', dueDate: String(req.body?.dueDate || ''), workshopId: wid };
+    createdProduction = { id: randomUUID(), code, quotationId: before.id, quotationCode: before.code, productName: before.title, customerName: before.customerName, quantity: finiteAmount(before.quantity), productId: targetProductId, bomId: before.bomId || null, bom: before.bom ? structuredClone(before.bom) : null, items: structuredClone(before.items || []), laborRate: finiteAmount(before.laborRate), plannedLaborHours: finiteAmount(before.laborHours)*finiteAmount(before.quantity), laborHours: 0, plannedMachineCost: finiteAmount(before.machineCost)*finiteAmount(before.quantity), costEstimate: finiteAmount(before.costEstimate)*finiteAmount(before.quantity), date: businessDate(), assignedTo: String(req.body?.assignedTo || ''), stage: req.body?.assignedTo ? 'Chờ bắt đầu' : 'Chờ phân công', progress: 0, status: 'DRAFT', dueDate: String(req.body?.dueDate || ''), workshopId: wid };
     after.productionOrderId = createdProduction.id; after.productionCreatedAt = new Date().toISOString();
   }
   else if (action === 'classify' && entity === 'transactions') {

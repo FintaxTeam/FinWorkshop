@@ -102,7 +102,7 @@ export function DashboardPage() {
     return { chartFrom: dayShift(period.to, 1-Number(chartRange)), chartTo: period.to, chartMode: 'day' };
   }, [period.to,chartRange]);
   const load = useCallback(async () => { const version = ++requestVersion.current; setBusy(true); try { const { data } = await api.get('/dashboard',{ params:{ ...period,...chartParams } }); if (version === requestVersion.current) { setData(data); setError(''); } } catch (error) { if (version === requestVersion.current) setError(messageOf(error)); } finally { if (version === requestVersion.current) setBusy(false); } },[period,chartParams]);
-  useEffect(() => { void load(); const refresh = () => void load(); window.addEventListener('fintax:records-changed',refresh); return () => window.removeEventListener('fintax:records-changed',refresh); }, [load]);
+  useEffect(() => { void load(); const refresh = () => void load(); window.addEventListener('fintax:records-changed',refresh); window.addEventListener('focus',refresh); return () => { window.removeEventListener('fintax:records-changed',refresh); window.removeEventListener('focus',refresh); }; }, [load]);
   const choosePeriod = (value: string) => {
     setPreset(value);
     if (value === 'custom') return;

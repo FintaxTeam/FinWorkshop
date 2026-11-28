@@ -1,0 +1,44 @@
+{
+  "at": "2026-11-28T11:29:06.603Z",
+  "tag": "WW-1795865335092",
+  "jobCode": "SX-2026-6BEE33",
+  "results": [
+    {
+      "name": "UI: login OWNER and convert ACCEPTED quote with required workshop assignee",
+      "result": "PASS"
+    },
+    {
+      "name": "UI: new order appears on both WAREHOUSE and WORKSHOP WorkerHome",
+      "result": "PASS"
+    },
+    {
+      "name": "UI: WAREHOUSE issues 16 units to selected order; stock becomes 4 and value 4000",
+      "result": "PASS"
+    },
+    {
+      "name": "UI: low-stock warning appears on both WorkerHome roles and owner Dashboard",
+      "result": "PASS"
+    },
+    {
+      "name": "UI: WAREHOUSE returns 2 units against source issue then posts 1 unit of waste",
+      "result": "PASS"
+    },
+    {
+      "name": "UI: WORKSHOP starts order, updates stage/55% and logs 2 actual labor hours",
+      "result": "PASS"
+    },
+    {
+      "name": "UI: WORKSHOP completes production; pending acceptance stays visible on warehouse home",
+      "result": "PASS"
+    },
+    {
+      "name": "UI: WAREHOUSE accepts and receives 2 finished products valued at 36000",
+      "result": "PASS"
+    },
+    {
+      "name": "UI: financial URLs redirect WAREHOUSE and WORKSHOP to /app without requesting financial data",
+      "result": "PASS"
+    }
+  ],
+  "errors": []
+}

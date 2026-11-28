@@ -126,7 +126,10 @@ function Gate() {
     return <Navigate to="/admin" replace />;
   }
 
-  const entity = location.pathname === '/app' && ['WORKSHOP', 'WAREHOUSE'].includes(user.role) ? undefined : pageAccessEntities[location.pathname];
+  const pagePath = location.pathname.replace(/\/+$/, '') || '/app';
+  const page = nav.flatMap(group => group.items).find(item => item.to === pagePath);
+  if (!isAdmin && page && !page.allow.includes(user.role)) return <Navigate to="/app" replace />;
+  const entity = pagePath === '/app' && ['WORKSHOP', 'WAREHOUSE'].includes(user.role) ? undefined : pageAccessEntities[pagePath];
   if (entity && !userCanAccess(user, entity)) return <Navigate to="/settings" replace />;
   return <Outlet />;
 }
