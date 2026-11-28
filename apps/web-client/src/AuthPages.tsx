@@ -41,16 +41,21 @@ export function LoginPage() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   if (user) return <Navigate to={destination} replace />;
-  const submit = async (event: FormEvent) => {
-    event.preventDefault(); setError(''); setBusy(true);
+  const performLogin = async (targetEmail: string, targetPass: string) => {
+    if (busy) return;
+    setError(''); setBusy(true);
     try {
-      await login(email, password);
-      const isAdminAccount = email.trim().toLowerCase().startsWith('admin@') || email.trim().toLowerCase() === 'dvu150906@gmail.com';
+      await login(targetEmail, targetPass);
+      const isAdminAccount = targetEmail.trim().toLowerCase().startsWith('admin@') || targetEmail.trim().toLowerCase() === 'dvu150906@gmail.com';
       const finalDest = (!loginParams.get('next') && !location.state?.from && isAdminAccount) ? '/admin' : destination;
       navigate(finalDest, { replace: true });
     }
     catch (reason) { setError(messageOf(reason)); }
     finally { setBusy(false); }
+  };
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    await performLogin(email, password);
   };
   const demos = [
     { email: 'admin@fintaxauto.space', label: 'Chủ web (Admin)', desc: 'Quản lý website, tư vấn khách & công cụ hệ thống', icon: <ShieldCheck size={15} /> },
@@ -67,8 +72,8 @@ export function LoginPage() {
       <div className="-mt-2 text-right"><Link to="/forgot-password" className="text-xs font-medium text-brand-700 hover:text-brand-800">Quên mật khẩu?</Link></div>
       <button disabled={busy} type="submit" className={primaryButton}>{busy ? 'Đang xác thực…' : 'Đăng nhập'}<ChevronDown className="-rotate-90" size={16} /></button>
     </form>
-    <div className="my-6 flex items-center gap-3"><span className="h-px flex-1 bg-line" /><span className="text-[10px] uppercase tracking-wider text-gray-400">Tài khoản mẫu</span><span className="h-px flex-1 bg-line" /></div>
-    <div className="space-y-2">{demos.map((demo) => <button key={demo.email} type="button" onClick={() => { setEmail(demo.email); setPassword('FinTax@2026'); }} className={`flex w-full items-center gap-3 rounded-xl border px-3.5 py-3 text-left transition ${email === demo.email ? 'border-brand-200 bg-brand-50/60' : 'border-line hover:bg-gray-50'}`}><span className="rounded-lg bg-white p-2 text-brand-700 shadow-sm">{demo.icon}</span><span className="flex-1"><span className="block text-base font-bold text-ink">{demo.label}</span><span className="mt-0.5 block text-sm text-slate-600">{demo.desc}</span></span><span className="text-[10px] text-gray-400">Chọn</span></button>)}</div>
+    <div className="my-6 flex items-center gap-3"><span className="h-px flex-1 bg-line" /><span className="text-[10px] uppercase tracking-wider text-gray-400">Tài khoản mẫu (Bấm để vào ngay)</span><span className="h-px flex-1 bg-line" /></div>
+    <div className="space-y-2">{demos.map((demo) => <button key={demo.email} type="button" disabled={busy} onClick={() => { setEmail(demo.email); setPassword('FinTax@2026'); void performLogin(demo.email, 'FinTax@2026'); }} className={`flex w-full items-center gap-3 rounded-xl border px-3.5 py-3 text-left transition ${email === demo.email ? 'border-brand-200 bg-brand-50/60' : 'border-line hover:bg-gray-50'} disabled:opacity-60`}><span className="rounded-lg bg-white p-2 text-brand-700 shadow-sm">{demo.icon}</span><span className="flex-1"><span className="block text-base font-bold text-ink">{demo.label}</span><span className="mt-0.5 block text-sm text-slate-600">{demo.desc}</span></span><span className="text-[11px] font-semibold text-brand-700">Vào ngay →</span></button>)}</div>
     <p className="mt-3 text-center text-[10px] text-muted">Mật khẩu tài khoản mẫu: <span className="font-medium text-gray-600">FinTax@2026</span></p>
     <p className="mt-7 text-center text-sm text-muted">Chưa có tài khoản? <Link to="/register" className="font-semibold text-brand-700 hover:text-brand-800">Đăng ký</Link></p>
   </AuthLayout>;

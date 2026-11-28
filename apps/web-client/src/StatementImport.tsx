@@ -1,7 +1,7 @@
 import { useRef, useState, type FormEvent } from 'react';
 import { createPortal } from 'react-dom';
-import { Upload } from 'lucide-react';
-import { api, formatVnd, messageOf } from './api';
+import { Sparkles, Upload } from 'lucide-react';
+import { api, formatVnd, messageOf, today } from './api';
 import { Button, useDialogFocusTrap, useToast } from './components';
 import { useLanguage } from './language';
 import { displayLabel } from './presentation';
@@ -25,6 +25,47 @@ export function StatementImport({ accounts, reconcile, onClose }: { accounts: Ac
   const dialog = useRef<HTMLDivElement>(null);
   useDialogFocusTrap(dialog, onClose, busy);
   const title = isEn ? 'Import Bank Statement' : 'Nhập sao kê ngân hàng';
+
+  async function generateSampleStatement() {
+    if (busy) return;
+    const chosenAccount = accountId || accounts[0]?.value || '';
+    if (!chosenAccount) {
+      setError(isEn ? 'No bank/cash account available.' : 'Chưa có tài khoản tiền để tạo sao kê mẫu.');
+      return;
+    }
+    setAccountId(chosenAccount);
+    setBusy(true);
+    setError('');
+    try {
+      const { data: txList } = await api.get<any[]>('/transactions');
+      const accountTxs = (txList || []).filter((t) => t.accountId === chosenAccount && Number(t.amount) > 0);
+      const matchTx = accountTxs[0] || (txList || [])[0];
+      const dateStr = matchTx?.date?.slice(0, 10) || today();
+      const refCode = matchTx?.code || matchTx?.externalReference || `GD-${Date.now().toString().slice(-5)}`;
+      const matchAmt = Number(matchTx?.amount || 2500000);
+      const isExpense = matchTx?.direction === 'EXPENSE';
+
+      const csvLines = [
+        'date,description,credit,debit,reference',
+        `${dateStr},${matchTx?.description || 'Khách thanh toán chuyển khoản'},${isExpense ? '' : matchAmt},${isExpense ? matchAmt : ''},${refCode}`,
+        `${dateStr},Bản ghi sao kê trùng tham chiếu,${isExpense ? '' : matchAmt},${isExpense ? matchAmt : ''},${refCode}`,
+        `${today()},Thu tiền đơn hàng gia công mới,3500000,,DEMO-NEW-${Date.now().toString().slice(-4)}`,
+      ].join('\n');
+
+      const sampleFile = new File([csvLines], `sao-ke-mau-${today()}.csv`, { type: 'text/csv;charset=utf-8' });
+      setFile(sampleFile);
+      const form = new FormData();
+      form.append('file', sampleFile);
+      form.append('accountId', chosenAccount);
+      if (reconcile) form.append('matchExisting', 'true');
+      setPreview((await api.post<Preview>('/import/transactions/preview', form)).data);
+      toast(isEn ? 'Generated sample bank statement and loaded preview.' : 'Đã tạo file sao kê mẫu (gồm dòng khớp, dòng trùng và dòng mới).');
+    } catch (reason) {
+      setError(messageOf(reason));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -52,7 +93,13 @@ export function StatementImport({ accounts, reconcile, onClose }: { accounts: Ac
 
   return createPortal(<div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/35 p-4">
     <div ref={dialog} tabIndex={-1} role="dialog" aria-modal="true" aria-label={title} className="max-h-[90vh] w-full max-w-4xl overflow-auto rounded-2xl bg-white p-5 shadow-2xl">
-      <h2 className="flex items-center gap-2 text-lg font-bold"><Upload size={18} aria-hidden="true"/>{title}</h2>
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h2 className="flex items-center gap-2 text-lg font-bold"><Upload size={18} aria-hidden="true"/>{title}</h2>
+        <Button type="button" variant="secondary" compact disabled={busy || !accounts.length} onClick={() => void generateSampleStatement()}>
+          <Sparkles size={14} className="text-brand-600" />
+          <span>{isEn ? 'Use sample statement (.csv)' : 'Dùng file sao kê mẫu (.csv)'}</span>
+        </Button>
+      </div>
       <form className="mt-4 space-y-4" onSubmit={submit}>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="text-sm">{isEn ? 'Statement account' : 'Tài khoản sao kê'}
@@ -62,7 +109,8 @@ export function StatementImport({ accounts, reconcile, onClose }: { accounts: Ac
             </select>
           </label>
           <label className="text-sm">{isEn ? 'Statement file (CSV or Excel)' : 'File sao kê (CSV hoặc Excel)'}
-            <input type="file" accept=".csv,.xlsx,.xls" required disabled={busy} onChange={(event) => { setFile(event.target.files?.[0] || null); setPreview(null); setError(''); }} className="mt-1 block w-full text-sm"/>
+            <input type="file" accept=".csv,.xlsx,.xls" required={!file && !preview} disabled={busy} onChange={(event) => { setFile(event.target.files?.[0] || null); setPreview(null); setError(''); }} className="mt-1 block w-full text-sm"/>
+            {file && <span className="mt-1 block text-xs font-medium text-emerald-700">{isEn ? 'Loaded file:' : 'Đã nạp file:'} {file.name}</span>}
           </label>
         </div>
         {preview && <>

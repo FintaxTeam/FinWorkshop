@@ -124,6 +124,16 @@ app.get('/', (req, res) => {
         </div>
       \`;
     }
+    window.addEventListener('DOMContentLoaded', () => {
+      const initialCode = new URLSearchParams(window.location.search).get('code');
+      if (initialCode) {
+        const input = document.getElementById('codeInput');
+        if (input) {
+          input.value = initialCode.trim();
+          verifyCode();
+        }
+      }
+    });
   </script>
 </body>
 </html>`);

@@ -700,8 +700,8 @@ app.post('/api/auth/reset-password', authResetLimit, async (req, res) => {
 
   const localVerifier = passwordHash;
   await getPool().query(
-    'INSERT INTO users (id, email, full_name, role, password_hash, active, token_version) VALUES (?, ?, ?, ?, ?, ?, 1) ON CONFLICT (id) DO UPDATE SET password_hash = EXCLUDED.password_hash, token_version = COALESCE(users.token_version, 1) + 1, updated_at = CURRENT_TIMESTAMP',
-    [account.source_id, account.email, account.name, account.role, localVerifier, Boolean(account.is_approved)],
+    'INSERT INTO users (id, workshop_id, email, full_name, role, password_hash, active, token_version) VALUES (?, ?, ?, ?, ?, ?, ?, 1) ON CONFLICT (id) DO UPDATE SET workshop_id = COALESCE(users.workshop_id, EXCLUDED.workshop_id), password_hash = EXCLUDED.password_hash, token_version = COALESCE(users.token_version, 1) + 1, updated_at = CURRENT_TIMESTAMP',
+    [account.source_id, DEFAULT_WORKSHOP_ID, account.email, account.name, account.role, localVerifier, Boolean(account.is_approved)],
   );
   await createAudit({ actor: { id: account.source_id, name: account.name }, action: 'PASSWORD_RESET', entity: 'users', recordId: account.source_id });
   res.json({ ok: true, message: 'Đã đặt lại mật khẩu. Bạn có thể đăng nhập.' });
@@ -709,10 +709,10 @@ app.post('/api/auth/reset-password', authResetLimit, async (req, res) => {
 app.post('/api/auth/login', async (req, res) => {
   const email = normalizeEmail(req.body?.email), password = String(req.body?.password || '');
   if (!email || !password) return res.status(400).json({ error: 'Nhập email và mật khẩu.' });
-  const [rows] = await getPool().query('SELECT u.*, w.name AS workshop_name FROM users u JOIN workshops w ON u.workshop_id = w.id AND w.active = TRUE WHERE u.email = ? LIMIT 1', [email]);
+  const [rows] = await getPool().query('SELECT u.*, w.name AS workshop_name, w.active AS workshop_active FROM users u LEFT JOIN workshops w ON u.workshop_id = w.id WHERE u.email = ? LIMIT 1', [email]);
   const user = rows[0];
   if (!user || !(await bcrypt.compare(password, user.password_hash))) return res.status(401).json({ error: 'Email hoặc mật khẩu chưa chính xác.' });
-  if (!user.active) return res.status(403).json({ error: 'Tài khoản đang chờ duyệt hoặc đã bị khóa.' });
+  if (!user.active || (user.workshop_id && user.workshop_active === false && user.role !== 'ADMIN')) return res.status(403).json({ error: 'Tài khoản đang chờ duyệt hoặc đã bị khóa.' });
   const view = userView(user), token = jwt.sign({ ...view, tokenVersion: Number(user.token_version || 1) }, jwtSecret, { expiresIn: '12h', issuer: 'fintax-middleware' });
   res.json({ token, user: view });
 });

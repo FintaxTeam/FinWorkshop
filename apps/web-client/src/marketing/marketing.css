@@ -1172,12 +1172,6 @@
   .fw-footer-bottom { flex-direction: column; }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .fw-site * { transition: none !important; animation: none !important; scroll-behavior: auto !important; }
-  .fw-lede-word { color: var(--fw-ink) !important; }
-  .fw-cursor { display: none !important; }
-}
-
 /* ─── GSAP Custom Editorial Pointer & Hover Sheen ─── */
 .fw-cursor {
   position: fixed;

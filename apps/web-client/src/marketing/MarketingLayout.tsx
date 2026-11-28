@@ -53,7 +53,7 @@ export default function MarketingLayout({ children }: { children: ReactNode }) {
     if (!header) return;
 
     const mm = gsap.matchMedia();
-    mm.add('(min-width: 961px) and (prefers-reduced-motion: no-preference)', () => {
+    mm.add('(min-width: 961px)', () => {
       gsap.set(header, {
         width: 'min(1260px, 100%)',
         borderRadius: '0px',

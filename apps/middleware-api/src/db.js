@@ -61,7 +61,18 @@ export function adaptSqlAndParams(sql, params = []) {
 
 async function executeQuery(executor, sql, params = []) {
   const { sql: adaptedSql, params: adaptedParams } = adaptSqlAndParams(sql, params);
-  const result = await executor.query(adaptedSql, adaptedParams);
+  let result;
+  try {
+    result = await executor.query(adaptedSql, adaptedParams);
+  } catch (error) {
+    const isTransient =
+      error?.code === 'ECONNRESET' ||
+      error?.code === '57P01' ||
+      error?.code === '57P03' ||
+      /Connection terminated|ECONNRESET|socket hang up|Client has encountered a connection error/i.test(String(error?.message || ''));
+    if (!isTransient) throw error;
+    result = await executor.query(adaptedSql, adaptedParams);
+  }
 
   const rows = result.rows || [];
   rows.rowCount = result.rowCount ?? rows.length;
@@ -100,6 +111,10 @@ export async function initDb() {
     max: 10,
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 10000,
+    keepAlive: true,
+  });
+  pool.on('error', (err) => {
+    console.warn(`PostgreSQL idle pool client warning: ${err.message}`);
   });
 
   pool.getConnection = async () => {

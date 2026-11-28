@@ -210,10 +210,7 @@ function EditorialCursor() {
   useEffect(() => {
     const cursor = cursorRef.current;
     if (!cursor) return;
-    if (
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches ||
-      window.matchMedia('(pointer: coarse)').matches
-    ) {
+    if (window.matchMedia('(pointer: coarse)').matches) {
       return;
     }
 
@@ -274,7 +271,6 @@ function DitherPlasmaCanvas() {
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     const bayer4 = [
       [0, 8, 2, 10],
       [12, 4, 14, 6],
@@ -361,11 +357,8 @@ function DitherPlasmaCanvas() {
         }
       }
       ctx.putImageData(img, 0, 0);
-
-      if (!reducedMotion) {
-        time += 0.022;
-        rafId = requestAnimationFrame(render);
-      }
+      time += 0.022;
+      rafId = requestAnimationFrame(render);
     };
 
     render();
@@ -396,7 +389,7 @@ export default function LandingPage() {
 
     const mm = gsap.matchMedia();
 
-    mm.add('(prefers-reduced-motion: no-preference)', () => {
+    mm.add('all', () => {
       // 1. Hero Entrance Timeline + Bidirectional Scroll Drift
       const heroTl = gsap.timeline({ defaults: { ease: 'power4.out' } });
       heroTl
@@ -506,7 +499,7 @@ export default function LandingPage() {
     });
 
     // 6. Desktop Pinned Scroll-Morphing Image Stage (scroll down & up to morph between 3 screenshots)
-    mm.add('(min-width: 961px) and (prefers-reduced-motion: no-preference)', () => {
+    mm.add('(min-width: 961px)', () => {
       const slide1 = root.querySelector<HTMLElement>('.fw-stage-slide-1');
       const slide2 = root.querySelector<HTMLElement>('.fw-stage-slide-2');
       const img1 = slide1?.querySelector('img');
@@ -589,10 +582,7 @@ export default function LandingPage() {
   useEffect(() => {
     const root = rootRef.current;
     if (!root) return;
-    if (
-      window.matchMedia('(prefers-reduced-motion: reduce)').matches ||
-      window.matchMedia('(pointer: coarse)').matches
-    ) {
+    if (window.matchMedia('(pointer: coarse)').matches) {
       return;
     }
 
