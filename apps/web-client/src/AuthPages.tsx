@@ -1,9 +1,10 @@
 import { useEffect,useState,type FormEvent,type ReactNode } from 'react';
 import { Link,Navigate,useLocation,useNavigate,useSearchParams } from 'react-router-dom';
-import { ChevronDown,Factory,FileText,ShieldCheck,Sparkles } from 'lucide-react';
+import { ArrowLeft,ArrowRight,Boxes,BriefcaseBusiness,Eye,EyeOff,Factory,FileText,ShieldCheck,Sparkles } from 'lucide-react';
 import { useAuth } from './auth';
 import { api,messageOf } from './api';
 import { safeAppDestination } from './marketing/entry';
+import './LoginPage.css';
 
 function AuthLayout({ eyebrow, title, description, children }: { eyebrow: string; title: string; description: string; children: ReactNode }) {
   return <div className="grid min-h-screen bg-white lg:grid-cols-[1.05fr_.95fr]">
@@ -30,6 +31,56 @@ const inputClass = 'w-full rounded-xl border border-line px-4 py-3 text-sm outli
 const primaryButton = 'flex w-full items-center justify-center gap-2 rounded-xl bg-brand-600 py-3 text-sm font-semibold text-white shadow-md shadow-brand-600/15 transition hover:bg-brand-700 disabled:cursor-not-allowed disabled:opacity-60';
 function FormError({ children }: { children: string }) { return children ? <p role="alert" className="rounded-xl border border-red-100 bg-red-50 px-3.5 py-3 text-xs leading-5 text-red-700">{children}</p> : null; }
 
+function LoginLedgerArtwork() {
+  return <svg className="fw-login-ledger" viewBox="0 0 720 570" fill="none" aria-hidden="true" focusable="false">
+    <defs>
+      <pattern id="login-ledger-grid" width="32" height="32" patternUnits="userSpaceOnUse">
+        <path d="M32 0H0V32" stroke="#a38276" strokeOpacity=".16" />
+      </pattern>
+      <linearGradient id="login-ledger-edge" x1="0" y1="0" x2="720" y2="550" gradientUnits="userSpaceOnUse">
+        <stop stopColor="#98736d" stopOpacity=".18"/>
+        <stop offset=".5" stopColor="#bf8b7d" stopOpacity=".64"/>
+        <stop offset="1" stopColor="#98736d" stopOpacity=".12"/>
+      </linearGradient>
+    </defs>
+
+    <path d="M116 52h604v483H116z" fill="url(#login-ledger-grid)" />
+    <g stroke="url(#login-ledger-edge)">
+      <circle cx="550" cy="219" r="269"/><circle cx="550" cy="219" r="226"/>
+      <circle cx="550" cy="219" r="184"/><circle cx="550" cy="219" r="145"/>
+      <path d="M0 137h101l36 36m-137 46h94m505-113 52-52h69M55 489h98l40 40h187m234-37h106m-83-301h83"/>
+      <path d="M99 125v24m-12-12h24m535-95v24m-12-12h24M62 476v24m-12-12h24M670 480v24m-12-12h24"/>
+    </g>
+    <g transform="rotate(-9 301 285)">
+      <path d="M155 433V137h-15v310h284M127 150h-15v312h301" stroke="#634a47"/>
+      <path d="M175 98h227l57 57v272H175z" fill="#2c2323" stroke="#bd8f7b" strokeWidth="1.4"/>
+      <path d="M401 98v57h58M204 139h138m-138 13h102m-102 13h78" stroke="#c9a394" strokeOpacity=".63"/>
+      <g stroke="#9d7468" strokeOpacity=".66">
+        <path d="M204 193h228v177H204zm0 28h228m-228 30h228m-228 30h228m-228 30h228m-228 30h228m-64-148v177m-39-177v177"/>
+        <path d="M219 206h61m66 0h10m26 0h30m-163 30h48m-75 29h71m-54 30h80m-93 31h39m-27 30h68m96-120h24m-24 29h24m-24 30h24m-24 31h24m-24 30h24M204 395h79m-79 11h48"/>
+      </g>
+      <path d="M204 281h228v30H204z" fill="#5a2b29" stroke="#dd8274" strokeOpacity=".76"/>
+      <path d="M219 296h89m73 0h35m-68 0h8" stroke="#f4ad9c" strokeLinecap="round"/>
+    </g>
+    <path d="M429 275h54a13 13 0 0 1 13 13v35a13 13 0 0 0 13 13h49" stroke="#ed8b7b" strokeWidth="1.6"/>
+    <path d="M446 371v31a12 12 0 0 0 12 12h35v62h119" stroke="#b26961" strokeDasharray="4 5"/>
+    <circle cx="429" cy="275" r="4" fill="#ed8b7b"/>
+    <circle cx="496" cy="306" r="4" fill="#ed8b7b"/>
+    <circle cx="493" cy="477" r="4" fill="#bd7a6c"/>
+    <g>
+      <circle cx="446" cy="349" r="31" fill="#312423" stroke="#c38b7b"/>
+      <circle cx="446" cy="349" r="22" stroke="#7f5550"/>
+      <path d="m436 348 7 7 13-14" stroke="#f0a08e" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"/>
+    </g>
+    <g transform="rotate(9 583 369)">
+      <path d="M533 284h72l29 29v134H533z" fill="#332525" stroke="#bd8f7b" strokeWidth="1.4"/>
+      <path d="M604 284v30h30m-82 0h31m-31 17h60m-60 15h60m-60 15h34m-34 38h30m-30 14h22" stroke="#b88f7e" strokeOpacity=".72"/>
+      <circle cx="601" cy="405" r="17" stroke="#d28374"/>
+      <path d="m594 405 5 5 9-10" stroke="#f1a092" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"/>
+    </g>
+  </svg>;
+}
+
 export function LoginPage() {
   const { user, login } = useAuth();
   const navigate = useNavigate();
@@ -38,6 +89,7 @@ export function LoginPage() {
   const destination = safeAppDestination(loginParams.get('next') || location.state?.from);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   if (user) return <Navigate to={destination} replace />;
@@ -58,25 +110,85 @@ export function LoginPage() {
     await performLogin(email, password);
   };
   const demos = [
-    { email: 'admin@fintaxauto.space', label: 'Chủ web (Admin)', desc: 'Quản lý website, tư vấn khách & công cụ hệ thống', icon: <ShieldCheck size={15} /> },
-    { email: 'owner.workflow@fintax.demo', label: 'Chủ xưởng (Doanh nghiệp)', desc: 'Xem tất cả, duyệt hóa đơn và theo dõi xưởng', icon: <ShieldCheck size={15} /> },
+    { email: 'admin@fintaxauto.space', label: 'Quản trị web', desc: 'Admin quản lý website, tư vấn khách và công cụ hệ thống', icon: <ShieldCheck size={15} /> },
+    { email: 'owner.workflow@fintax.demo', label: 'Chủ xưởng', desc: 'Xem tất cả, duyệt hóa đơn và theo dõi xưởng', icon: <BriefcaseBusiness size={15} /> },
     { email: 'accountant.workflow@fintax.demo', label: 'Kế toán', desc: 'Hóa đơn, thu chi, thuế', icon: <FileText size={15} /> },
-    { email:'warehouse.workflow@fintax.demo',label:'Thủ kho', desc: 'Quản lý vật tư trong kho',icon:<Factory size={15}/> },
+    { email:'warehouse.workflow@fintax.demo',label:'Thủ kho', desc: 'Quản lý vật tư trong kho',icon:<Boxes size={15}/> },
     { email: 'workshop.workflow@fintax.demo', label: 'Thợ xưởng', desc: 'Xem việc, ghi giờ công và vật tư', icon: <Factory size={15} /> },
   ];
-  return <AuthLayout eyebrow="Chào mừng trở lại" title="Đăng nhập FinTax" description="Đăng nhập để mở kỳ làm việc.">
-    <form onSubmit={submit} className="space-y-5">
-      <FormError>{error}</FormError>
-      <label className="block"><span className="mb-2 block text-xs font-medium text-gray-600">Email</span><input type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} required className={inputClass} /></label>
-      <label className="block"><span className="mb-2 block text-xs font-medium text-gray-600">Mật khẩu</span><input type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required className={inputClass} /></label>
-      <div className="-mt-2 text-right"><Link to="/forgot-password" className="text-xs font-medium text-brand-700 hover:text-brand-800">Quên mật khẩu?</Link></div>
-      <button disabled={busy} type="submit" className={primaryButton}>{busy ? 'Đang xác thực…' : 'Đăng nhập'}<ChevronDown className="-rotate-90" size={16} /></button>
-    </form>
-    <div className="my-6 flex items-center gap-3"><span className="h-px flex-1 bg-line" /><span className="text-[10px] uppercase tracking-wider text-gray-400">Tài khoản mẫu (Bấm để vào ngay)</span><span className="h-px flex-1 bg-line" /></div>
-    <div className="space-y-2">{demos.map((demo) => <button key={demo.email} type="button" disabled={busy} onClick={() => { setEmail(demo.email); setPassword('FinTax@2026'); void performLogin(demo.email, 'FinTax@2026'); }} className={`flex w-full items-center gap-3 rounded-xl border px-3.5 py-3 text-left transition ${email === demo.email ? 'border-brand-200 bg-brand-50/60' : 'border-line hover:bg-gray-50'} disabled:opacity-60`}><span className="rounded-lg bg-white p-2 text-brand-700 shadow-sm">{demo.icon}</span><span className="flex-1"><span className="block text-base font-bold text-ink">{demo.label}</span><span className="mt-0.5 block text-sm text-slate-600">{demo.desc}</span></span><span className="text-[11px] font-semibold text-brand-700">Vào ngay →</span></button>)}</div>
-    <p className="mt-3 text-center text-[10px] text-muted">Mật khẩu tài khoản mẫu: <span className="font-medium text-gray-600">FinTax@2026</span></p>
-    <p className="mt-7 text-center text-sm text-muted">Chưa có tài khoản? <Link to="/register" className="font-semibold text-brand-700 hover:text-brand-800">Đăng ký</Link></p>
-  </AuthLayout>;
+  return <div className="fw-login-page">
+    <main className="fw-login-main">
+      <div className="fw-login-inner">
+        <header className="fw-login-top">
+          <Link to="/" className="fw-login-brand" aria-label="FinWorkshop, trang chủ">
+            <img src="/fintax-icon.png" alt="" width="36" height="36"/>
+            <span>FinWorkshop</span>
+          </Link>
+          <Link to="/" className="fw-login-back"><ArrowLeft size={16} aria-hidden="true"/> Trang chủ</Link>
+        </header>
+
+        <div className="fw-login-intro">
+          <span className="fw-login-rule" aria-hidden="true"/>
+          <h1>Đăng nhập</h1>
+        </div>
+
+        <form onSubmit={submit} className="fw-login-form" aria-busy={busy}>
+          <FormError>{error}</FormError>
+          <div className="fw-login-field">
+            <label htmlFor="login-email">Email</label>
+            <input id="login-email" type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} required />
+          </div>
+          <div className="fw-login-field">
+            <div className="fw-login-field-label">
+              <label htmlFor="login-password">Mật khẩu</label>
+              <Link to="/forgot-password">Quên mật khẩu?</Link>
+            </div>
+            <div className="fw-login-password">
+              <input id="login-password" type={showPassword ? 'text' : 'password'} autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} required />
+              <button type="button" onClick={() => setShowPassword((visible) => !visible)} aria-label={showPassword ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'} aria-controls="login-password">
+                {showPassword ? <EyeOff size={18} aria-hidden="true"/> : <Eye size={18} aria-hidden="true"/>}
+              </button>
+            </div>
+          </div>
+          <button disabled={busy} type="submit" className="fw-login-submit">
+            {busy ? 'Đang xác thực…' : 'Đăng nhập'}<ArrowRight size={18} aria-hidden="true"/>
+          </button>
+        </form>
+
+        <section className="fw-login-demo" aria-labelledby="login-demo-title">
+          <div className="fw-login-demo-title">
+            <h2 id="login-demo-title">Tài khoản mẫu</h2>
+            <p>Bấm để vào ngay</p>
+          </div>
+          <ul>
+            {demos.map((demo) => <li key={demo.email}>
+              <button type="button" disabled={busy} onClick={() => {
+                setEmail(demo.email);
+                setPassword('FinTax@2026');
+                setShowPassword(false);
+                void performLogin(demo.email, 'FinTax@2026');
+              }}>
+                <span className="fw-login-demo-icon" aria-hidden="true">{demo.icon}</span>
+                <span>{demo.label}<span className="sr-only"> – {demo.desc}</span></span>
+                <ArrowRight className="fw-login-demo-arrow" size={14} aria-hidden="true"/>
+              </button>
+            </li>)}
+          </ul>
+        </section>
+
+        <p className="fw-login-register">Chưa có tài khoản? <Link to="/register">Đăng ký</Link></p>
+      </div>
+    </main>
+
+    <aside className="fw-login-visual" aria-label="Chi phí, sổ sách và thuế">
+      <LoginLedgerArtwork/>
+      <div className="fw-login-caption">
+        <span className="fw-login-rule" aria-hidden="true"/>
+        <p className="fw-login-caption-title">Chi phí, sổ sách<br/>và thuế</p>
+        <p className="fw-login-caption-note">Tính giá thành, đối chiếu chứng từ và kiểm tra số liệu thuế.</p>
+      </div>
+    </aside>
+  </div>;
 }
 
 export function RegisterPage() {

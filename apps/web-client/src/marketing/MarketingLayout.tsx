@@ -5,11 +5,12 @@ import gsap from 'gsap';
 import { ScrollTrigger } from 'gsap/ScrollTrigger';
 import { useAuth } from '../auth';
 import './marketing.css';
+import './home.css';
 
 gsap.registerPlugin(ScrollTrigger);
 
 const titles: Record<string, string> = {
-  '/': 'Quản trị sản xuất và tài chính',
+  '/': 'Chi phí, sổ sách và thuế',
   '/san-pham': 'Nền tảng FinWorkshop',
   '/giai-phap/san-xuat': 'Giải pháp cho xưởng sản xuất',
   '/giai-phap/ke-toan': 'Giải pháp tài chính và kế toán',
@@ -50,7 +51,7 @@ export default function MarketingLayout({ children }: { children: ReactNode }) {
   // Bidirectional Scroll-Scrubbed Morphing Pill Header (Codapress signature)
   useLayoutEffect(() => {
     const header = headerRef.current;
-    if (!header) return;
+    if (!header || pathname === '/' || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
 
     const mm = gsap.matchMedia();
     mm.add('(min-width: 961px)', () => {
@@ -138,7 +139,7 @@ export default function MarketingLayout({ children }: { children: ReactNode }) {
   }, [mobileOpen, solutionsOpen]);
 
   return (
-    <div ref={siteRef} className="fw-site">
+    <div ref={siteRef} className={pathname === '/' ? 'fw-site fw-site--home' : 'fw-site'}>
       <a className="fw-skip" href="#fw-content">
         Đến nội dung chính
       </a>
@@ -225,11 +226,8 @@ export default function MarketingLayout({ children }: { children: ReactNode }) {
       <section className="fw-bottom-cta">
         <div className="fw-container fw-bottom-cta-inner">
           <div>
-            <p className="fw-eyebrow">
-              <span />
-              BƯỚC TIẾP THEO
-            </p>
-            <h2>Xem cách FinWorkshop vận hành trên dữ liệu xưởng thực tế.</h2>
+            {pathname !== '/' && <p className="fw-eyebrow"><span /> BƯỚC TIẾP THEO</p>}
+            <h2>{pathname === '/' ? 'Dùng thử với dữ liệu mẫu' : 'Xem cách FinWorkshop vận hành trên dữ liệu xưởng thực tế.'}</h2>
           </div>
           <div className="fw-action-row">
             <Link className="fw-btn fw-btn-primary" to="/demo">
