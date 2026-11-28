@@ -23,7 +23,11 @@
     "configure:odoo-vnd": "node apps/middleware-api/configure-odoo-vnd.js",
     "test:review-fixes": "node apps/middleware-api/test-review-fixes.js",
     "test:warehouse-workshop": "node apps/middleware-api/test-warehouse-workshop.js",
-    "test:warehouse-workshop:ui": "node apps/middleware-api/test-warehouse-workshop-ui.js"
+    "test:warehouse-workshop:ui": "node apps/middleware-api/test-warehouse-workshop-ui.js",
+    "test:finance": "node apps/middleware-api/test-finance-tax-odoo.js",
+    "test:finance:odoo": "node apps/middleware-api/test-finance-odoo-live.js",
+    "test:finance:ui": "node apps/middleware-api/test-finance-tax-odoo-ui.js",
+    "test:finance:excel": "powershell -NoProfile -ExecutionPolicy Bypass -File apps/middleware-api/test-finance-excel-open.ps1"
   },
   "devDependencies": {
     "concurrently": "^9.1.2",
