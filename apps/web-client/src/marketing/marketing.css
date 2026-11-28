@@ -403,19 +403,25 @@
 }
 
 .fw-hero-display {
-  margin-top: 28px;
+  margin-top: 24px;
   font-family: var(--fw-sans);
   font-size: clamp(46px, 7.4vw, 114px);
   font-weight: 700;
-  line-height: 0.98;
-  letter-spacing: -0.045em;
+  line-height: 1.16;
+  letter-spacing: -0.04em;
   text-transform: uppercase;
 }
 
 .fw-hero-display .fw-line {
   display: block;
   overflow: hidden;
-  padding-bottom: 0.06em;
+  padding-top: 0.16em;
+  padding-bottom: 0.12em;
+  margin-top: -0.14em;
+}
+
+.fw-hero-display .fw-line:first-child {
+  margin-top: 0;
 }
 
 .fw-hero-display .fw-line-inner {
