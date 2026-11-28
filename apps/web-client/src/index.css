@@ -2,18 +2,6 @@
 @tailwind components;
 @tailwind utilities;
 
-@font-face {
-  font-family: 'FinWorkshop Inter';
-  src: url('/fonts/inter-variable.woff2') format('woff2');
-  font-weight: 100 900;
-  font-style: normal;
-  font-display: swap;
-}
-
-:root {
-  --fw-brand-font: 'FinWorkshop Inter', Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-}
-
 @layer base {
   body {
     @apply m-0 bg-canvas font-sans text-ink antialiased;
