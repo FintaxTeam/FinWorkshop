@@ -92,6 +92,14 @@ Lệnh `npm run configure:odoo-vnd` chỉ đọc cấu hình; thêm `-- --apply`
 
 OTP đăng ký và khôi phục mật khẩu được gửi qua SMTP, có sáu số, chỉ dùng một lần và hết hạn sau 10 phút. Với Docker Compose, điền `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER` và `SMTP_PASS` trong `.env` ở thư mục gốc. Khi chạy API trực tiếp, điền trong `apps/middleware-api/.env`. `SMTP_FROM` là địa chỉ gửi tùy chọn. API sẽ báo lỗi nếu cấu hình thiếu hoặc máy chủ SMTP từ chối email.
 
+Kiểm tra kết nối và xác thực SMTP bằng cấu hình Docker Compose với lệnh sau. Lệnh chạy trong container riêng và chỉ xác thực kết nối. Có thể gửi thư thử tại **`/admin` → Hạ tầng & Email SMTP**.
+
+```powershell
+docker compose run --build --rm --no-deps --entrypoint npm middleware-api run smtp:verify
+```
+
+Khi chạy API trực tiếp, dùng `npm --workspace apps/middleware-api run smtp:verify` từ thư mục gốc.
+
 Khi cài đặt mới, dùng `PLATFORM_ADMIN_EMAIL` và `PLATFORM_ADMIN_PASSWORD` để tạo tài khoản quản trị. Với môi trường công khai, đặt `NODE_ENV=production`, `SEED_DEMO_DATA=false` và cấu hình `JWT_SECRET` riêng. Lưu các giá trị này trong môi trường triển khai.
 
 ## Kiểm thử
