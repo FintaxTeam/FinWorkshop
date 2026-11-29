@@ -1,0 +1,54 @@
+{
+  "at": "2026-11-28T11:51:52.695Z",
+  "tag": "FIN-47ea4347",
+  "results": [
+    {
+      "name": "Create isolated company and authenticate OWNER, ACCOUNTANT, WAREHOUSE and WORKSHOP",
+      "result": "PASS"
+    },
+    {
+      "name": "Create purchase/sales invoices; C26 code and public portal match amount, names and date",
+      "result": "PASS",
+      "evidence": {
+        "code": "C26-3991-BC6BF27F",
+        "total": 216000
+      }
+    },
+    {
+      "name": "Two 50% receipts settle sales invoice and do not count revenue or cash twice",
+      "result": "PASS"
+    },
+    {
+      "name": "Two 50% payments settle purchase invoice and preserve payable/cash balances",
+      "result": "PASS"
+    },
+    {
+      "name": "CSV statement detects duplicate and matches recorded receipt without duplicating cash",
+      "result": "PASS"
+    },
+    {
+      "name": "XLSX statement detects existing duplicate, rejects invalid row and imports expense",
+      "result": "PASS"
+    },
+    {
+      "name": "All seven books load with data; date filtering, carry-forward and numeric totals reconcile",
+      "result": "PASS"
+    },
+    {
+      "name": "LOCKED period blocks edit/delete, date escape, new postings and allocations; owner unlock requires reason",
+      "result": "PASS"
+    },
+    {
+      "name": "Tax bridge is restricted to finance roles and history is scoped to the current workshop",
+      "result": "PASS"
+    },
+    {
+      "name": "Odoo 16 on :8070 is reachable; pending retry preserves manual CQT issuance",
+      "result": "PASS",
+      "evidence": {
+        "companyId": 5,
+        "pending": "PENDING_MAPPING"
+      }
+    }
+  ]
+}

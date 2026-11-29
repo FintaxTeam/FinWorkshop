@@ -4,7 +4,7 @@ import { ArrowLeftRight,Bell,Boxes,BriefcaseBusiness,ChevronDown,ChevronUp,Eye,E
 import { useAuth } from './auth';
 import { useLanguage } from './language';
 import { CatalogPage,CustomersPage,DashboardPage,InventoryPage,InvoicesPage,PaymentsPage,QuotationsPage,ReconciliationPage,ReportsPage,SettingsPage,SuppliersPage,TransactionsPage,WorkshopPage } from './pages';
-import { type Role,type User } from './api';
+import { clearAdminWorkshopContext,getAdminWorkshopContext,type Role,type User } from './api';
 
 interface NavItem {
   to: string;
@@ -119,7 +119,17 @@ function Gate() {
   const location = useLocation();
   if (loading) return <div className="flex min-h-screen items-center justify-center text-xs text-slate-500">{isEn ? 'Authenticating session…' : 'Đang xác thực phiên…'}</div>;
   if (!user) return <Navigate to="/login" replace state={{ from: `${location.pathname}${location.search}${location.hash}` }} />;
-  const entity = location.pathname === '/app' && ['WORKSHOP', 'WAREHOUSE'].includes(user.role) ? undefined : pageAccessEntities[location.pathname];
+  
+  // Nếu là Chủ web (Admin) và truy cập /app, chuyển hướng ngay về /admin (Trang quản trị web)
+  const isAdmin = user.role === 'ADMIN' || user.isAdmin;
+  if (isAdmin && (location.pathname === '/app' || location.pathname === '/') && !location.search.includes('view=workshop')) {
+    return <Navigate to="/admin" replace />;
+  }
+
+  const pagePath = location.pathname.replace(/\/+$/, '') || '/app';
+  const page = nav.flatMap(group => group.items).find(item => item.to === pagePath);
+  if (!isAdmin && page && !page.allow.includes(user.role)) return <Navigate to="/app" replace />;
+  const entity = pagePath === '/app' && ['WORKSHOP', 'WAREHOUSE'].includes(user.role) ? undefined : pageAccessEntities[pagePath];
   if (entity && !userCanAccess(user, entity)) return <Navigate to="/settings" replace />;
   return <Outlet />;
 }
@@ -145,7 +155,24 @@ function AppShell() {
   const [subBarCollapsed, setSubBarCollapsed] = useState(() => localStorage.getItem('fin_subbar_collapsed') === 'true');
 
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const closeTimerRef = useRef<number | null>(null);
   const currentTitle = t(titles[location.pathname] || 'FinTax');
+
+  const openNavGroup = (id: string | null) => {
+    if (closeTimerRef.current) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+    setOpenDropdown(id);
+  };
+
+  const scheduleCloseNavGroup = () => {
+    if (closeTimerRef.current) window.clearTimeout(closeTimerRef.current);
+    closeTimerRef.current = window.setTimeout(() => {
+      setOpenDropdown(null);
+      closeTimerRef.current = null;
+    }, 150);
+  };
 
   useEffect(() => {
     document.title = `${currentTitle} · FinWorkshop`;
@@ -202,8 +229,25 @@ function AppShell() {
     }
   };
 
+  const adminWorkshop = user?.isAdmin ? getAdminWorkshopContext() : null;
+
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
+      {adminWorkshop && (
+        <div className="bg-slate-900 text-white px-4 py-1.5 text-xs flex flex-wrap items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-2">
+            <span className="h-2 w-2 rounded-full bg-emerald-400" />
+            <span>Chế độ Quản trị viên · Đang xem dữ liệu riêng của xưởng: <strong className="font-bold text-white">{adminWorkshop.name}</strong></span>
+          </span>
+          <button
+            type="button"
+            onClick={() => { clearAdminWorkshopContext(); navigate('/admin'); }}
+            className="rounded-md border border-white/20 bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-white/20 transition"
+          >
+            ← Quay lại trang Quản trị (/admin)
+          </button>
+        </div>
+      )}
       {/* 1. TOP NAVIGATION BAR */}
       <header className="sticky top-0 z-40 bg-white text-slate-800 border-b border-slate-200 shadow-xs">
         <div className="mx-auto flex h-14 items-center justify-between px-3 sm:px-6">
@@ -217,31 +261,30 @@ function AppShell() {
               <Menu size={18} />
             </button>
 
-            <Link to="/app" className="flex items-center h-10 px-0 hover:opacity-90 transition-opacity">
+            <Link to="/app" className="flex items-center h-10 px-0 hover:opacity-90 transition-opacity shrink-0">
               <img src="/logo-horizontal.png" alt="DichVuThue FinTax Automation" className="h-8 w-auto max-w-[165px] sm:max-w-[185px] object-contain" />
             </Link>
-
-            <div className="hidden sm:flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-0.5 text-[11px] text-slate-600">
-              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
-              <span className="max-w-28 truncate font-medium">{user?.workshopName || 'FinTax Automation'}</span>
-            </div>
           </div>
 
           {/* Center: Desktop Top Navigation Groups with Dropdowns */}
-          <nav ref={dropdownRef} onMouseLeave={() => setOpenDropdown(null)} className="hidden lg:flex items-center gap-1">
+          <nav ref={dropdownRef} className="hidden lg:flex items-center gap-1">
             {visibleNav.map((group) => {
               const isGroupActive = group.items.some((item) => item.to === location.pathname);
               const isOpen = openDropdown === group.id;
               const hasMultiple = group.items.length > 1;
 
               return (
-                <div key={group.id} className="relative">
+                <div
+                  key={group.id}
+                  className="relative"
+                  onMouseEnter={() => openNavGroup(hasMultiple ? group.id : null)}
+                  onMouseLeave={scheduleCloseNavGroup}
+                >
                   {hasMultiple ? (
                     <button
                       type="button"
-                      onClick={() => setOpenDropdown(isOpen ? null : group.id)}
-                      onMouseEnter={() => setOpenDropdown(group.id)}
-                      className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      onClick={() => openNavGroup(isOpen ? null : group.id)}
+                      className={`flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
                         isGroupActive
                           ? 'bg-slate-100 text-brand-700 border-b-2 border-brand-600 shadow-xs'
                           : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
@@ -254,8 +297,7 @@ function AppShell() {
                   ) : (
                     <Link
                       to={group.items[0].to}
-                      onMouseEnter={() => setOpenDropdown(null)}
-                      className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
+                      className={`flex items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-semibold transition-colors ${
                         isGroupActive
                           ? 'bg-slate-100 text-brand-700 border-b-2 border-brand-600 shadow-xs'
                           : 'text-slate-600 hover:bg-slate-50 hover:text-slate-900'
@@ -266,33 +308,35 @@ function AppShell() {
                     </Link>
                   )}
 
-                  {/* Dropdown Menu for Sub-items */}
+                  {/* Dropdown Menu for Sub-items (pt-1.5 tạo cầu nối liền mạch không bị hở khoảng trống chuột) */}
                   {hasMultiple && isOpen && (
                     <div
-                      onMouseLeave={() => setOpenDropdown(null)}
-                      className="absolute left-0 top-full mt-1.5 z-50 min-w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl animate-in fade-in zoom-in-95 duration-100 text-slate-800"
+                      onMouseEnter={() => openNavGroup(group.id)}
+                      className="absolute left-0 top-full pt-1.5 z-50 min-w-56"
                     >
-                      <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-100 mb-1">
-                        {t(group.section)}
+                      <div className="rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl animate-in fade-in zoom-in-95 duration-100 text-slate-800">
+                        <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-100 mb-1">
+                          {t(group.section)}
+                        </div>
+                        {group.items.map((item) => {
+                          const isItemActive = location.pathname === item.to;
+                          return (
+                            <Link
+                              key={item.to}
+                              to={item.to}
+                              onClick={() => openNavGroup(null)}
+                              className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors ${
+                                isItemActive
+                                  ? 'bg-brand-50 text-brand-700 font-semibold'
+                                  : 'text-slate-700 hover:bg-slate-50 hover:text-slate-900'
+                              }`}
+                            >
+                              <item.icon size={15} className={isItemActive ? 'text-brand-600' : 'text-slate-400'} />
+                              <span>{t(item.label)}</span>
+                            </Link>
+                          );
+                        })}
                       </div>
-                      {group.items.map((item) => {
-                        const isItemActive = location.pathname === item.to;
-                        return (
-                          <Link
-                            key={item.to}
-                            to={item.to}
-                            onClick={() => setOpenDropdown(null)}
-                            className={`flex items-center gap-2.5 rounded-lg px-3 py-2 text-xs font-medium transition-colors ${
-                              isItemActive
-                                ? 'bg-brand-50 text-brand-700 font-semibold'
-                                : 'text-slate-700 hover:bg-slate-50 hover:text-slate-900'
-                            }`}
-                          >
-                            <item.icon size={15} className={isItemActive ? 'text-brand-600' : 'text-slate-400'} />
-                            <span>{t(item.label)}</span>
-                          </Link>
-                        );
-                      })}
                     </div>
                   )}
                 </div>
@@ -302,6 +346,16 @@ function AppShell() {
 
           {/* Right: Quick Search, Language Switcher, User Profile, Role */}
           <div className="flex items-center gap-2 sm:gap-2.5">
+            {(user?.role === 'ADMIN' || user?.isAdmin) && (
+              <Link
+                to="/admin"
+                className="hidden sm:inline-flex items-center gap-1 rounded-lg border border-brand-200 bg-brand-50/90 px-2.5 py-1 text-xs font-semibold text-brand-700 hover:bg-brand-100 transition-colors shadow-2xs"
+                title="Chuyển sang Trang Quản trị Web dành cho Chủ web"
+              >
+                <ShieldCheck size={13} />
+                <span>{isEn ? 'Web Admin' : 'Trang Chủ Web'}</span>
+              </Link>
+            )}
             <div className={`flex items-center overflow-hidden transition-all duration-150 ${searchOpen ? 'w-40 sm:w-56' : 'w-0'}`}>
               <form onSubmit={search} className="relative w-full">
                 <Search size={13} className="absolute left-2.5 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -327,7 +381,10 @@ function AppShell() {
             </Link>
 
             {['OWNER', 'ACCOUNTANT'].includes(user?.role || '') && (
-              <div className="relative hidden sm:block">
+              <div
+                className="relative hidden sm:block"
+                onMouseLeave={() => setQuickOpen(false)}
+              >
                 <button
                   type="button"
                   onClick={() => setQuickOpen((v) => !v)}
@@ -338,31 +395,30 @@ function AppShell() {
                   <ChevronDown size={12} className={`opacity-80 transition-transform ${quickOpen ? 'rotate-180' : ''}`} />
                 </button>
                 {quickOpen && (
-                  <div
-                    onMouseLeave={() => setQuickOpen(false)}
-                    className="absolute right-0 top-10 z-50 w-52 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl text-slate-800"
-                  >
-                    <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-100 mb-1">
-                      {t('Tạo nhanh')}
+                  <div className="absolute right-0 top-full pt-1.5 z-50 w-52">
+                    <div className="rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl text-slate-800">
+                      <div className="px-2.5 py-1 text-[10px] font-bold uppercase tracking-wider text-slate-400 border-b border-slate-100 mb-1">
+                        {t('Tạo nhanh')}
+                      </div>
+                      {[
+                        { to: '/quotations?new=1', label: 'Lập báo giá mới', icon: FileClock },
+                        { to: '/invoices?new=1&type=OUTPUT', label: 'Hóa đơn bán hàng', icon: FileCheck2 },
+                        { to: '/invoices?new=1&type=INPUT', label: 'Hóa đơn mua vật tư', icon: BriefcaseBusiness },
+                        { to: '/transactions?new=1', label: 'Phiếu thu / chi quỹ', icon: Wallet },
+                        { to: '/payments?new=1', label: 'Thu / Trả công nợ', icon: ArrowLeftRight },
+                        { to: '/inventory?new=1', label: 'Phiếu nhập / xuất kho', icon: Boxes },
+                      ].map((q) => (
+                        <Link
+                          key={q.to}
+                          to={q.to}
+                          onClick={() => setQuickOpen(false)}
+                          className="flex items-center gap-2.5 rounded-lg px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-brand-700 transition-colors"
+                        >
+                          <q.icon size={14} className="text-brand-600 shrink-0" />
+                          <span>{q.label}</span>
+                        </Link>
+                      ))}
                     </div>
-                    {[
-                      { to: '/quotations?new=1', label: 'Lập báo giá mới', icon: FileClock },
-                      { to: '/invoices?new=1&type=OUTPUT', label: 'Hóa đơn bán hàng', icon: FileCheck2 },
-                      { to: '/invoices?new=1&type=INPUT', label: 'Hóa đơn mua vật tư', icon: BriefcaseBusiness },
-                      { to: '/transactions?new=1', label: 'Phiếu thu / chi quỹ', icon: Wallet },
-                      { to: '/payments?new=1', label: 'Thu / Trả công nợ', icon: ArrowLeftRight },
-                      { to: '/inventory?new=1', label: 'Phiếu nhập / xuất kho', icon: Boxes },
-                    ].map((q) => (
-                      <Link
-                        key={q.to}
-                        to={q.to}
-                        onClick={() => setQuickOpen(false)}
-                        className="flex items-center gap-2.5 rounded-lg px-3 py-1.5 text-xs font-medium text-slate-700 hover:bg-slate-50 hover:text-brand-700 transition-colors"
-                      >
-                        <q.icon size={14} className="text-brand-600 shrink-0" />
-                        <span>{q.label}</span>
-                      </Link>
-                    ))}
                   </div>
                 )}
               </div>
@@ -387,13 +443,22 @@ function AppShell() {
               </button>
 
               {profileOpen && (
-                <div className="absolute right-0 top-10 z-50 w-52 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl text-slate-800">
+                <div className="absolute right-0 top-10 z-50 w-56 rounded-xl border border-slate-200 bg-white p-1.5 shadow-xl text-slate-800">
                   <div className="border-b border-slate-100 px-3 py-2">
                     <p className="truncate text-xs font-semibold text-slate-900">{user?.email}</p>
                     <p className="text-[10px] text-brand-700 font-medium">{user?.roleLabel}</p>
                   </div>
+                  {(user?.role === 'ADMIN' || user?.isAdmin) && (
+                    <Link
+                      to="/admin"
+                      className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-semibold text-brand-700 bg-brand-50/80 hover:bg-brand-100 transition-colors border-b border-slate-100"
+                    >
+                      <ShieldCheck size={13} className="text-brand-700" />
+                      <span>{isEn ? 'Web Admin Portal' : 'Trang Quản trị Web (Chủ web)'}</span>
+                    </Link>
+                  )}
                   <a
-                    href="http://localhost:3001/api-docs"
+                    href="/api-docs/"
                     target="_blank"
                     rel="noopener noreferrer"
                     className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 transition-colors border-b border-slate-100"
@@ -546,6 +611,22 @@ function AppShell() {
 
       {/* 4. MAIN CONTENT AREA */}
       <main className="flex-1 w-full max-w-full px-3.5 sm:px-6 py-4">
+        {(user?.role === 'ADMIN' || user?.isAdmin) && (
+          <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-2.5 text-xs text-amber-900 flex items-center justify-between shadow-2xs">
+            <div className="flex items-center gap-2">
+              <ShieldCheck size={16} className="text-amber-600 shrink-0" />
+              <span>
+                <strong>Chế độ xem xưởng:</strong> Bạn đang xem Bàn làm việc & dữ liệu xưởng với tư cách Quản trị viên (Chủ web).
+              </span>
+            </div>
+            <Link
+              to="/admin"
+              className="inline-flex items-center gap-1 rounded-lg bg-amber-600 px-3 py-1 font-semibold text-white hover:bg-amber-700 transition shadow-2xs shrink-0"
+            >
+              <span>Về Trang Chủ Web</span>
+            </Link>
+          </div>
+        )}
         <Routes>
           <Route path="app" element={<HomePage />} />
           <Route path="transactions" element={<TransactionsPage />} />

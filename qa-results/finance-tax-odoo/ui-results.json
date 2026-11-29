@@ -1,0 +1,91 @@
+{
+  "at": "2026-11-28T11:57:22.543Z",
+  "tag": "FIN-47ea4347",
+  "results": [
+    {
+      "name": "UI: ACCOUNTANT creates sales/purchase invoices; C26 code verifies on localhost:4000",
+      "result": "PASS"
+    },
+    {
+      "name": "UI: /transactions receipts → /payments allocations change invoice UNPAID → PARTIAL → PAID",
+      "result": "PASS"
+    },
+    {
+      "name": "UI: purchase payments settle 50% + 50% and update supplier debt",
+      "result": "PASS"
+    },
+    {
+      "name": "UI: CSV and XLSX statement imports detect duplicates and match existing voucher",
+      "result": "PASS"
+    },
+    {
+      "name": "UI: open all seven books, change date range and export valid Unicode Excel files",
+      "result": "PASS"
+    },
+    {
+      "name": "UI: OWNER locks period; editing/deleting invoice is blocked; unlock needs reason",
+      "result": "PASS"
+    },
+    {
+      "name": "UI: pending Odoo record can be retried successfully from /settings",
+      "result": "PASS"
+    }
+  ],
+  "downloads": [
+    {
+      "filename": "FinWorkshop-S1-HKD-2026-11-28-2026-11-28.xlsx",
+      "sheets": [
+        "S1-HKD"
+      ]
+    },
+    {
+      "filename": "FinWorkshop-S2-HKD-2026-11-28-2026-11-28.xlsx",
+      "sheets": [
+        "S2-HKD"
+      ]
+    },
+    {
+      "filename": "FinWorkshop-S3-HKD-2026-11-28-2026-11-28.xlsx",
+      "sheets": [
+        "S3-HKD"
+      ]
+    },
+    {
+      "filename": "FinWorkshop-S4-HKD-2026-11-28-2026-11-28.xlsx",
+      "sheets": [
+        "S4-HKD"
+      ]
+    },
+    {
+      "filename": "FinWorkshop-S5-HKD-2026-11-28-2026-11-28.xlsx",
+      "sheets": [
+        "S5-HKD"
+      ]
+    },
+    {
+      "filename": "FinWorkshop-S6-HKD-2026-11-28-2026-11-28.xlsx",
+      "sheets": [
+        "S6-HKD"
+      ]
+    },
+    {
+      "filename": "FinWorkshop-S7-HKD-2026-11-28-2026-11-28.xlsx",
+      "sheets": [
+        "S7-HKD"
+      ]
+    },
+    {
+      "filename": "FinWorkshop-DETAIL-2026-11-28-2026-11-28.xlsx",
+      "sheets": [
+        "S1-HKD",
+        "S2-HKD",
+        "S3-HKD",
+        "S4-HKD",
+        "S5-HKD",
+        "S6-HKD",
+        "S7-HKD"
+      ]
+    }
+  ],
+  "errors": []
+}

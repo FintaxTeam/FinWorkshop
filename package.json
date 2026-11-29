@@ -9,7 +9,7 @@
   ],
   "scripts": {
     "dev": "concurrently -k -n api,tax,web -c blue,magenta,green \"npm:dev:api\" \"npm:dev:tax\" \"npm:dev:web\"",
-    "dev:web": "npm --workspace apps/web-client run dev -- --host 0.0.0.0",
+    "dev:web": "npm --workspace apps/web-client run dev",
     "dev:api": "npm --workspace apps/middleware-api run dev",
     "dev:tax": "npm --workspace apps/mock-tax-api run dev",
     "build": "npm --workspace apps/web-client run build",
@@ -21,9 +21,16 @@
     "test:export": "node test-export.mjs",
     "test:currency": "node apps/middleware-api/test-odoo-currency.js",
     "configure:odoo-vnd": "node apps/middleware-api/configure-odoo-vnd.js",
-    "test:review-fixes": "node apps/middleware-api/test-review-fixes.js"
+    "test:review-fixes": "node apps/middleware-api/test-review-fixes.js",
+    "test:warehouse-workshop": "node apps/middleware-api/test-warehouse-workshop.js",
+    "test:warehouse-workshop:ui": "node apps/middleware-api/test-warehouse-workshop-ui.js",
+    "test:finance": "node apps/middleware-api/test-finance-tax-odoo.js",
+    "test:finance:odoo": "node apps/middleware-api/test-finance-odoo-live.js",
+    "test:finance:ui": "node apps/middleware-api/test-finance-tax-odoo-ui.js",
+    "test:finance:excel": "powershell -NoProfile -ExecutionPolicy Bypass -File apps/middleware-api/test-finance-excel-open.ps1"
   },
   "devDependencies": {
-    "concurrently": "^9.1.2"
+    "concurrently": "^9.1.2",
+    "playwright-core": "1.57.0"
   }
 }

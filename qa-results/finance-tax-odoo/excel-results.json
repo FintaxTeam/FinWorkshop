@@ -1,0 +1,76 @@
+﻿{
+    "at":  "2026-11-28T11:57:55.8864303Z",
+    "excelVersion":  "16.0",
+    "results":  [
+                    {
+                        "filename":  "FinWorkshop-S1-HKD-2026-11-28-2026-11-28.xlsx",
+                        "result":  "PASS",
+                        "sheets":  [
+                                       "S1-HKD"
+                                   ],
+                        "repaired":  false
+                    },
+                    {
+                        "filename":  "FinWorkshop-S2-HKD-2026-11-28-2026-11-28.xlsx",
+                        "result":  "PASS",
+                        "sheets":  [
+                                       "S2-HKD"
+                                   ],
+                        "repaired":  false
+                    },
+                    {
+                        "filename":  "FinWorkshop-S3-HKD-2026-11-28-2026-11-28.xlsx",
+                        "result":  "PASS",
+                        "sheets":  [
+                                       "S3-HKD"
+                                   ],
+                        "repaired":  false
+                    },
+                    {
+                        "filename":  "FinWorkshop-S4-HKD-2026-11-28-2026-11-28.xlsx",
+                        "result":  "PASS",
+                        "sheets":  [
+                                       "S4-HKD"
+                                   ],
+                        "repaired":  false
+                    },
+                    {
+                        "filename":  "FinWorkshop-S5-HKD-2026-11-28-2026-11-28.xlsx",
+                        "result":  "PASS",
+                        "sheets":  [
+                                       "S5-HKD"
+                                   ],
+                        "repaired":  false
+                    },
+                    {
+                        "filename":  "FinWorkshop-S6-HKD-2026-11-28-2026-11-28.xlsx",
+                        "result":  "PASS",
+                        "sheets":  [
+                                       "S6-HKD"
+                                   ],
+                        "repaired":  false
+                    },
+                    {
+                        "filename":  "FinWorkshop-S7-HKD-2026-11-28-2026-11-28.xlsx",
+                        "result":  "PASS",
+                        "sheets":  [
+                                       "S7-HKD"
+                                   ],
+                        "repaired":  false
+                    },
+                    {
+                        "filename":  "FinWorkshop-DETAIL-2026-11-28-2026-11-28.xlsx",
+                        "result":  "PASS",
+                        "sheets":  [
+                                       "S1-HKD",
+                                       "S2-HKD",
+                                       "S3-HKD",
+                                       "S4-HKD",
+                                       "S5-HKD",
+                                       "S6-HKD",
+                                       "S7-HKD"
+                                   ],
+                        "repaired":  false
+                    }
+                ]
+}

@@ -61,7 +61,18 @@ export function adaptSqlAndParams(sql, params = []) {
 
 async function executeQuery(executor, sql, params = []) {
   const { sql: adaptedSql, params: adaptedParams } = adaptSqlAndParams(sql, params);
-  const result = await executor.query(adaptedSql, adaptedParams);
+  let result;
+  try {
+    result = await executor.query(adaptedSql, adaptedParams);
+  } catch (error) {
+    const isTransient =
+      error?.code === 'ECONNRESET' ||
+      error?.code === '57P01' ||
+      error?.code === '57P03' ||
+      /Connection terminated|ECONNRESET|socket hang up|Client has encountered a connection error/i.test(String(error?.message || ''));
+    if (!isTransient) throw error;
+    result = await executor.query(adaptedSql, adaptedParams);
+  }
 
   const rows = result.rows || [];
   rows.rowCount = result.rowCount ?? rows.length;
@@ -100,6 +111,10 @@ export async function initDb() {
     max: 10,
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 10000,
+    keepAlive: true,
+  });
+  pool.on('error', (err) => {
+    console.warn(`PostgreSQL idle pool client warning: ${err.message}`);
   });
 
   pool.getConnection = async () => {
@@ -274,6 +289,16 @@ export async function initDb() {
   await pool.query("ALTER TABLE odoo_sync_jobs ADD COLUMN IF NOT EXISTS operation VARCHAR(40) DEFAULT 'UPSERT'");
   await pool.query('CREATE INDEX IF NOT EXISTS ix_records_invoice_alloc ON records (workshop_id, entity, (data->>\'invoiceId\'))');
   await pool.query('CREATE INDEX IF NOT EXISTS ix_records_payment_alloc ON records (workshop_id, entity, (data->>\'paymentId\'))');
+
+  // 9. Per-tenant atomic document sequences (HĐ-0001, BG-0001, SX-0001 per workshop)
+  await pool.query(`CREATE TABLE IF NOT EXISTS document_sequences (
+    workshop_id VARCHAR(36) NOT NULL,
+    entity VARCHAR(64) NOT NULL,
+    period_key VARCHAR(16) NOT NULL DEFAULT 'ALL',
+    last_value INT NOT NULL DEFAULT 0,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (workshop_id, entity, period_key)
+  )`);
 }
 
 export function getPool() {
@@ -301,6 +326,28 @@ export async function getWorkshop(id, executor = getPool()) {
   return rows[0] || null;
 }
 
+export async function nextDocumentCode(wid, entity, prefix, executor = getPool(), periodKey = 'ALL') {
+  if (!wid) throw businessError('Thiếu mã doanh nghiệp khi sinh số chứng từ.', 400);
+  const [rows] = await executor.query(
+    `INSERT INTO document_sequences (workshop_id, entity, period_key, last_value, updated_at)
+     VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP)
+     ON CONFLICT (workshop_id, entity, period_key)
+     DO UPDATE SET last_value = document_sequences.last_value + 1, updated_at = CURRENT_TIMESTAMP
+     RETURNING last_value`,
+    [wid, entity, periodKey]
+  );
+  const seq = Number(rows[0]?.last_value || 1);
+  return `${prefix}-${String(seq).padStart(4, '0')}`;
+}
+
+export async function assertSameWorkshopRecord(entity, id, wid, label = 'Hồ sơ tham chiếu', executor = getPool()) {
+  if (!id) return null;
+  if (!wid) throw businessError('Thiếu mã doanh nghiệp.', 400);
+  const record = await getRecord(entity, id, wid, executor);
+  if (!record) throw businessError(`${label} không tồn tại hoặc không thuộc doanh nghiệp hiện tại.`, 403);
+  return record;
+}
+
 export async function listRecords(entity, workshopIdOrExecutor = DEFAULT_WORKSHOP_ID, maybeExecutor = null) {
   let wid = DEFAULT_WORKSHOP_ID;
   let executor = getPool();
@@ -311,10 +358,13 @@ export async function listRecords(entity, workshopIdOrExecutor = DEFAULT_WORKSHO
     if (maybeExecutor && maybeExecutor.query) executor = maybeExecutor;
   }
   const [rows] = await executor.query(
-    'SELECT record_id, data, sync_status, updated_at FROM records WHERE entity = ? AND workshop_id = ? ORDER BY updated_at DESC',
+    'SELECT record_id, data, sync_status, created_by, updated_at FROM records WHERE entity = ? AND workshop_id = ? ORDER BY updated_at DESC',
     [entity, wid]
   );
-  return rows.map((row) => ({ ...decodeData(row.data), id: row.record_id, syncStatus: row.sync_status }));
+  return rows.map((row) => {
+    const decoded = decodeData(row.data);
+    return { ...decoded, createdBy: decoded.createdBy || row.created_by || undefined, id: row.record_id, syncStatus: row.sync_status };
+  });
 }
 
 export async function getRecord(entity, id, workshopIdOrExecutor = DEFAULT_WORKSHOP_ID, maybeExecutor = null) {
@@ -327,10 +377,12 @@ export async function getRecord(entity, id, workshopIdOrExecutor = DEFAULT_WORKS
     if (maybeExecutor && maybeExecutor.query) executor = maybeExecutor;
   }
   const [rows] = await executor.query(
-    'SELECT record_id, data, sync_status FROM records WHERE entity = ? AND record_id = ? AND workshop_id = ? LIMIT 1',
+    'SELECT record_id, data, sync_status, created_by FROM records WHERE entity = ? AND record_id = ? AND workshop_id = ? LIMIT 1',
     [entity, id, wid]
   );
-  return rows[0] ? { ...decodeData(rows[0].data), id: rows[0].record_id, syncStatus: rows[0].sync_status } : null;
+  if (!rows[0]) return null;
+  const decoded = decodeData(rows[0].data);
+  return { ...decoded, createdBy: decoded.createdBy || rows[0].created_by || undefined, id: rows[0].record_id, syncStatus: rows[0].sync_status };
 }
 
 export async function getRecordForUpdate(entity, id, workshopIdOrExecutor, maybeExecutor = null) {
@@ -344,10 +396,12 @@ export async function getRecordForUpdate(entity, id, workshopIdOrExecutor, maybe
   }
   if (!executor) throw new Error('getRecordForUpdate requires a transaction connection.');
   const [rows] = await executor.query(
-    'SELECT record_id, data, sync_status FROM records WHERE entity = ? AND record_id = ? AND workshop_id = ? LIMIT 1 FOR UPDATE',
+    'SELECT record_id, data, sync_status, created_by FROM records WHERE entity = ? AND record_id = ? AND workshop_id = ? LIMIT 1 FOR UPDATE',
     [entity, id, wid]
   );
-  return rows[0] ? { ...decodeData(rows[0].data), id: rows[0].record_id, syncStatus: rows[0].sync_status } : null;
+  if (!rows[0]) return null;
+  const decoded = decodeData(rows[0].data);
+  return { ...decoded, createdBy: decoded.createdBy || rows[0].created_by || undefined, id: rows[0].record_id, syncStatus: rows[0].sync_status };
 }
 
 export function recordBusinessKey(entity, value) {

@@ -11,7 +11,7 @@ const nonnegative = (value, label) => {
 export const incomingStock = (type) => ['OPENING', 'RECEIPT', 'RETURN', 'FINISHED_RECEIPT', 'ADJUST_IN'].includes(type);
 export function operationalView(entity, row, role) {
   if (!['WORKSHOP','WAREHOUSE'].includes(role)) return row;
-  const fields = entity === 'labor-logs' ? ['id','productionOrderId','employeeName','stage','hours','date','note','status'] : entity === 'production-orders' ? ['id','code','productId','productName','customerName','quantity','stage','progress','laborHours','plannedLaborHours','dueDate','status','assignedTo','quotationCode','finishedReceiptId'] : ['id','code','materialId','productId','materialName','quantity','unit','type','productionOrderId','sourceIssueId','invoiceId','invoiceLineIndex','date','status','note','reason'];
+  const fields = entity === 'labor-logs' ? ['id','productionOrderId','employeeName','stage','hours','date','note','status'] : entity === 'production-orders' ? ['id','code','productId','productName','customerName','quantity','stage','progress','laborHours','plannedLaborHours','dueDate','status','assignedTo','quotationCode','finishedReceiptId'] : ['id','code','materialId','productId','materialName','quantity','unit','type','productionOrderId','productionOrderCode','sourceProductionOrderId','sourceProductionOrderCode','sourceIssueId','invoiceId','invoiceLineIndex','date','status','note','reason'];
   const result = Object.fromEntries(fields.filter(key => row[key] !== undefined).map(key => [key,row[key]]));
   if (entity === 'production-orders' && row.bom) result.bom = { version:row.bom.version,items:(row.bom.items||[]).map(({materialId,name,unit,quantity})=>({materialId,name,unit,quantity})) };
   return result;
@@ -156,6 +156,14 @@ export async function createOpeningBalance(data, actor) {
   });
 }
 
+export async function refreshProductionCosts(connection, job, actor) {
+  const movements = (await listRecords('stock-movements', actor.workshopId, connection)).filter(row => active(row) && row.productionOrderId === job.id);
+  const labor = (await listRecords('labor-logs', actor.workshopId, connection)).filter(row => active(row) && row.productionOrderId === job.id);
+  const actualMaterialCost = movements.reduce((sum, row) => sum + (row.type === 'RETURN' ? -1 : ['ISSUE','WASTE'].includes(row.type) ? 1 : 0) * number(row.amount ?? number(row.quantity) * number(row.unitCost)), 0);
+  const actualLaborCost = labor.reduce((sum, row) => sum + Math.round(number(row.hours) * number(row.hourlyRate)), 0);
+  return saveRecord('production-orders', { ...job, actualMaterialCost, actualLaborCost, totalCost: actualMaterialCost + actualLaborCost + number(job.actualMachineCost) }, actor.id, actor.workshopId, connection);
+}
+
 async function applyStock(connection, data, actor, internal = false) {
   const wid = actor.workshopId, type = String(data.type || '');
   const supported = ['OPENING','RECEIPT','ISSUE','RETURN','WASTE','ADJUST_IN','ADJUST_OUT','FINISHED_RECEIPT','DELIVERY','RETURN_PURCHASE'];
@@ -240,6 +248,7 @@ async function applyStock(connection, data, actor, internal = false) {
   const saved = await saveRecord('stock-movements', { ...safeData, id: randomUUID(), sequence, date: movementDate, type, quantity, itemEntity, materialId: itemEntity === 'materials' ? item.id : undefined, productId: itemEntity === 'products' ? item.id : undefined, sourceProductionOrderId: internal ? data.sourceProductionOrderId : undefined, materialName: item.name, unit: item.unit, unitCost: Math.round(unitCost), amount, sourceIssueId, invoiceLineIndex: invoice ? invoiceLineIndex : undefined, status: 'CONFIRMED', stockBefore: currentStock, stockAfter: stock, stockValueBefore: oldValue, stockValueAfter: stockValue, reason: data.reason || data.note || '' }, actor.id, wid, connection);
   const nextUnitCost = incomingStock(type) ? (stock > 0 ? Math.round(stockValue / stock) : Math.round(unitCost)) : number(item.unitCost ?? (stock > 0 ? Math.round(stockValue / stock) : 0));
   await saveRecord(itemEntity, { ...item, stock, stockValue, unitCost: nextUnitCost }, actor.id, wid, connection);
+  if (job) await refreshProductionCosts(connection, job, actor);
   await audit(actor, 'STOCK_POSTED', 'stock-movements', null, saved, connection, saved.reason);
   return saved;
 }
@@ -269,6 +278,10 @@ export async function cancelStockMovement(id, actor, reason) {
     if (!item) throw businessError('Không tìm thấy mặt hàng.');
     await saveRecord(entity, { ...item, stock: before.stockBefore, stockValue: before.stockValueBefore, unitCost: before.stockBefore ? Math.round(before.stockValueBefore / before.stockBefore) : item.unitCost }, actor.id, actor.workshopId, connection);
     const saved = await saveRecord('stock-movements', { ...before, status: 'CANCELLED', cancellationReason: reason }, actor.id, actor.workshopId, connection);
+    if (before.productionOrderId) {
+      const job = await getRecordForUpdate('production-orders', before.productionOrderId, actor.workshopId, connection);
+      if (job) await refreshProductionCosts(connection, job, actor);
+    }
     await audit(actor, 'STOCK_CANCELLED', 'stock-movements', before, saved, connection, reason);
     return saved;
   });
