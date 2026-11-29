@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { api, clearAdminWorkshopContext, messageOf, setAdminWorkshopContext } from './api';
 import { useAuth } from './auth';
+import { AdminBusinessApplications } from './BusinessOnboarding';
 import { useLanguage } from './language';
 import { useToast } from './components';
 
@@ -133,7 +134,7 @@ export default function AdminPortal() {
   const navigate = useNavigate();
   const toast = useToast();
 
-  const [activeTab, setActiveTab] = useState<'inquiries' | 'taxes' | 'tools' | 'workshops' | 'users' | 'odoo' | 'system' | 'audit'>('inquiries');
+  const [activeTab, setActiveTab] = useState<'applications' | 'inquiries' | 'taxes' | 'tools' | 'workshops' | 'users' | 'odoo' | 'system' | 'audit'>('applications');
   const [loading, setLoading] = useState(false);
 
   // ==========================================
@@ -157,7 +158,7 @@ export default function AdminPortal() {
 
   // Convert Inquiry to Workshop Modal
   const [convertModal, setConvertModal] = useState<{ open: boolean; inq: Inquiry | null; tempPassword: string; busy: boolean }>({
-    open: false, inq: null, tempPassword: 'FinTax@2026', busy: false
+    open: false, inq: null, tempPassword: '', busy: false
   });
 
   // ==========================================
@@ -203,7 +204,7 @@ export default function AdminPortal() {
   const [userStatusFilter, setUserStatusFilter] = useState('ALL');
   const [userGroupBy, setUserGroupBy] = useState<'NONE' | 'ROLE' | 'WORKSHOP'>('NONE');
   const [createUserModal, setCreateUserModal] = useState({
-    open: false, email: '', password: 'FinTax@2026', full_name: '', role: 'OWNER', workshop_id: '', busy: false
+    open: false, email: '', password: '', full_name: '', role: 'OWNER', workshop_id: '', busy: false
   });
   const [resetPasswordModal, setResetPasswordModal] = useState<{ open: boolean; userId: string; userEmail: string; newPassword: string }>({
     open: false, userId: '', userEmail: '', newPassword: ''
@@ -416,7 +417,7 @@ export default function AdminPortal() {
         password: convertModal.tempPassword
       });
       toast(res.data.message || 'Đã khởi tạo xưởng và cấp tài khoản thành công!', 'success');
-      setConvertModal({ open: false, inq: null, tempPassword: 'FinTax@2026', busy: false });
+      setConvertModal({ open: false, inq: null, tempPassword: '', busy: false });
       setSelectedInquiry(null);
       await loadInquiries();
       await loadWorkshops();
@@ -538,7 +539,7 @@ export default function AdminPortal() {
     try {
       await api.post('/admin/users', { email, password, full_name, role, workshop_id: workshop_id || undefined });
       toast('Đã tạo tài khoản người dùng thành công!', 'success');
-      setCreateUserModal({ open: false, email: '', password: 'FinTax@2026', full_name: '', role: 'OWNER', workshop_id: '', busy: false });
+      setCreateUserModal({ open: false, email: '', password: '', full_name: '', role: 'OWNER', workshop_id: '', busy: false });
       await loadUsers();
     } catch (err) {
       toast(messageOf(err), 'error');
@@ -557,8 +558,8 @@ export default function AdminPortal() {
   };
 
   const handleResetPassword = async () => {
-    if (!resetPasswordModal.newPassword || resetPasswordModal.newPassword.length < 8) {
-      toast('Mật khẩu mới cần ít nhất 8 ký tự.', 'error');
+    if (!resetPasswordModal.newPassword || resetPasswordModal.newPassword.length < 10) {
+      toast('Mật khẩu mới cần ít nhất 10 ký tự.', 'error');
       return;
     }
     try {
@@ -881,6 +882,7 @@ export default function AdminPortal() {
           <div className="flex items-center gap-2">
             <Link
               to="/app?view=workshop"
+              reloadDocument
               onClick={() => clearAdminWorkshopContext()}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-brand-700 transition shadow-2xs"
               title="Chuyển đến Bàn làm việc của Chủ xưởng (Nghiệp vụ sản xuất & Kế toán)"
@@ -933,6 +935,9 @@ export default function AdminPortal() {
       {/* 2. ADMIN NAVIGATION TABS (8 PHÂN HỆ QUẢN TRỊ TOÀN DIỆN) */}
       <div className="border-b border-slate-200 bg-white shadow-2xs">
         <div className="mx-auto flex max-w-7xl items-center gap-1 overflow-x-auto px-4 sm:px-6">
+          <button type="button" onClick={() => setActiveTab('applications')} className={`whitespace-nowrap border-b-2 px-3 py-3 text-xs font-bold ${activeTab === 'applications' ? 'border-brand-600 text-brand-700' : 'border-transparent text-slate-600 hover:border-slate-300'}`}>
+            Hồ sơ doanh nghiệp
+          </button>
           <button
             onClick={() => setActiveTab('inquiries')}
             className={`flex items-center gap-2 border-b-2 py-3 px-3 text-xs font-bold transition whitespace-nowrap ${
@@ -1056,6 +1061,7 @@ export default function AdminPortal() {
         {/* ==================================================== */}
         {/* TAB 1: WEBSITE INQUIRIES & DEMO REQUESTS */}
         {/* ==================================================== */}
+        {activeTab === 'applications' && <AdminBusinessApplications />}
         {activeTab === 'inquiries' && (
           <div className="space-y-6">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
@@ -1274,7 +1280,7 @@ export default function AdminPortal() {
                                 </button>
                                 {inq.status !== 'CLOSED' && (
                                   <button
-                                    onClick={() => setConvertModal({ open: true, inq, tempPassword: 'FinTax@2026', busy: false })}
+                                    onClick={() => setConvertModal({ open: true, inq, tempPassword: '', busy: false })}
                                     className="inline-flex items-center gap-1 rounded-lg bg-emerald-50 px-2.5 py-1.5 text-xs font-semibold text-emerald-700 hover:bg-emerald-100 border border-emerald-200 transition shadow-2xs"
                                     title="Tự động khởi tạo Xưởng mới và tài khoản Chủ xưởng cho khách hàng này"
                                   >
@@ -1813,6 +1819,7 @@ export default function AdminPortal() {
                           <td className="px-4 py-3.5 text-right whitespace-nowrap space-x-1.5">
                             <Link
                               to="/app?view=workshop"
+                              reloadDocument
                               onClick={() => setAdminWorkshopContext(w.id, w.name)}
                               className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-2xs"
                               title={`Truy cập Bàn làm việc của ${w.name}`}
@@ -1864,7 +1871,7 @@ export default function AdminPortal() {
                   <span>Làm mới</span>
                 </button>
                 <button
-                  onClick={() => setCreateUserModal({ open: true, email: '', password: 'FinTax@2026', full_name: '', role: 'OWNER', workshop_id: workshops[0]?.id || '', busy: false })}
+                  onClick={() => setCreateUserModal({ open: true, email: '', password: '', full_name: '', role: 'OWNER', workshop_id: workshops[0]?.id || '', busy: false })}
                   className="inline-flex items-center gap-1.5 rounded-lg bg-brand-600 px-3.5 py-1.5 text-xs font-semibold text-white hover:bg-brand-700 transition shadow-2xs"
                 >
                   <UserPlus size={14} />
@@ -2744,7 +2751,7 @@ export default function AdminPortal() {
             <div className="mt-6 flex justify-end gap-2 border-t border-slate-100 pt-4">
               <button
                 type="button"
-                onClick={() => setConvertModal({ open: false, inq: null, tempPassword: 'FinTax@2026', busy: false })}
+                onClick={() => setConvertModal({ open: false, inq: null, tempPassword: '', busy: false })}
                 className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 Hủy bỏ
@@ -2901,7 +2908,7 @@ export default function AdminPortal() {
 
             <div className="mt-5 flex justify-end gap-2 pt-3 border-t border-slate-100">
               <button
-                onClick={() => setCreateUserModal({ open: false, email: '', password: 'FinTax@2026', full_name: '', role: 'OWNER', workshop_id: '', busy: false })}
+                onClick={() => setCreateUserModal({ open: false, email: '', password: '', full_name: '', role: 'OWNER', workshop_id: '', busy: false })}
                 className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50"
               >
                 Hủy
@@ -3248,7 +3255,7 @@ export default function AdminPortal() {
                   onClick={() => {
                     const inq = selectedInquiry;
                     setSelectedInquiry(null);
-                    setConvertModal({ open: true, inq, tempPassword: 'FinTax@2026', busy: false });
+                    setConvertModal({ open: true, inq, tempPassword: '', busy: false });
                   }}
                   className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-50 px-3.5 py-2 text-xs font-bold text-emerald-700 hover:bg-emerald-100 border border-emerald-200 transition shadow-2xs"
                 >
@@ -3289,7 +3296,7 @@ export default function AdminPortal() {
             <p className="text-xs text-slate-500 mt-1 font-mono">{resetPasswordModal.userEmail}</p>
 
             <div className="mt-4">
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Mật khẩu mới (ít nhất 8 ký tự)</label>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Mật khẩu mới (ít nhất 10 ký tự)</label>
               <input
                 type="password"
                 placeholder="Nhập mật khẩu mới..."

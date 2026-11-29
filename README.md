@@ -69,7 +69,7 @@ Màu thương hiệu giữ đỏ FinTax `#A91517`, hover `#861116`, nền đỏ 
 - Thanh toán: từ chi tiết hóa đơn chọn **Ghi nhận thanh toán**, hoặc tạo phiếu tại Thanh toán & công nợ rồi phân bổ. Tất toán = tiền phân bổ + chiết khấu thanh toán + làm tròn. Phí ngân hàng ghi thành khoản chi riêng, không trừ công nợ hai lần. Điều chỉnh cần lý do.
 - Hủy hóa đơn đã thu/chi: **Gỡ phân bổ** để trả tiền về số dư chưa phân bổ, sau đó hủy với lý do. Chủ xưởng có thể xác nhận **Gỡ phân bổ & Hủy** trong cùng transaction. Gỡ không hủy phiếu tiền gốc; phí và bút toán gắn với phân bổ được đảo cùng lúc.
 - Báo giá từ chối: **Tạo phiên bản mới** sao chép BOM, vật tư, nhân công, máy móc sang DRAFT v2/v3… và giữ lý do từ chối ở đầu form. Bản cũ được bảo toàn.
-- Đăng ký khi Odoo offline: lưu tài khoản chờ duyệt và tác vụ bền vững trong `odoo_sync_jobs` trước khi gọi Odoo; không mất yêu cầu đăng ký. Tài khoản chỉ hoạt động sau khi được Chủ xưởng duyệt và đồng bộ thành công.
+- Tài khoản đã xác minh email có thể gửi và theo dõi hồ sơ doanh nghiệp. Quản trị viên nền tảng duyệt hồ sơ để cấp quyền, còn Odoo đồng bộ tài khoản qua hàng đợi nền.
 - Chứng từ đã ghi sổ dùng thao tác gỡ/hủy/điều chỉnh; không sửa trực tiếp số tiền của phiếu tiền, giao dịch, phiếu kho và phân bổ. Kỳ khóa chặn thay đổi, kể cả đổi ngày; mở lại cần lý do và audit.
 
 Dashboard gom dữ liệu nghiệp vụ trong một query, dùng cache TTL 45 giây theo xưởng và bộ lọc; giao dịch ghi dữ liệu vô hiệu hóa cache. Các chỉ tiêu doanh thu/chi phí/thuế dùng cùng phép tổng hợp với S1/S3/S4, số dư quỹ/ngân hàng đối chiếu S6/S7. Công nợ dựa trên chứng từ và phân bổ hiện có; các sổ là tổng hợp trạng thái hồ sơ hiện tại, không phải cơ chế tái hiện mọi phiên bản lịch sử trước khi sửa/hủy.
@@ -86,7 +86,13 @@ Chủ xưởng cập nhật tỷ giá tại **Cài đặt → Tích hợp → Ti
 
 Lệnh `npm run configure:odoo-vnd` chỉ đọc cấu hình; thêm `-- --apply` để cập nhật, có sao lưu trước thay đổi. Lệnh tự đọc `.env` middleware và chỉ cho Odoo local.
 
-Khôi phục mật khẩu dùng Odoo và SMTP. Với Gmail, cấu hình Google App Password trong `SMTP_PASS` cùng `SMTP_USER`, `SMTP_HOST`, `SMTP_PORT`, `PASSWORD_RESET_FROM`. OTP có sáu số, dùng một lần, mặc định hết hạn sau 10 phút. Chỉ môi trường phát triển mới có mã hỗ trợ kiểm thử khi SMTP chưa gửi được. Không công khai `.env`, OTP hoặc thông tin đăng nhập.
+1. Tại `/register`, người đại diện tạo tài khoản và nhập OTP nhận qua email. Sau đó điền hồ sơ doanh nghiệp, chọn loại hình kinh doanh, chọn tiện ích kế toán nếu cần và kê khai email/vai trò của nhân viên.
+2. Tại `/admin` → **Hồ sơ doanh nghiệp**, quản trị viên xem hồ sơ, chọn cấu hình và duyệt cấp quyền hoặc yêu cầu bổ sung. Khi duyệt, quản trị viên có thể sao chép liên kết kích hoạt cho từng nhân viên. Nhân viên đặt mật khẩu và xác minh email khi nhận lời mời.
+3. Chủ doanh nghiệp đăng nhập lại để mở không gian đã được cấp. Trong **Cài đặt**, mục **Hồ sơ xưởng** cho phép bật/tắt kế toán và mục **Ai được làm gì** cho phép giới hạn quyền của từng vai trò. Các doanh nghiệp hiện có tiếp tục sử dụng kế toán theo cấu hình hiện tại.
+
+OTP đăng ký và khôi phục mật khẩu được gửi qua SMTP, có sáu số, chỉ dùng một lần và hết hạn sau 10 phút. Với Docker Compose, điền `SMTP_HOST`, `SMTP_PORT`, `SMTP_SECURE`, `SMTP_USER` và `SMTP_PASS` trong `.env` ở thư mục gốc. Khi chạy API trực tiếp, điền trong `apps/middleware-api/.env`. `SMTP_FROM` là địa chỉ gửi tùy chọn. API sẽ báo lỗi nếu cấu hình thiếu hoặc máy chủ SMTP từ chối email.
+
+Khi cài đặt mới, dùng `PLATFORM_ADMIN_EMAIL` và `PLATFORM_ADMIN_PASSWORD` để tạo tài khoản quản trị. Với môi trường công khai, đặt `NODE_ENV=production`, `SEED_DEMO_DATA=false` và cấu hình `JWT_SECRET` riêng. Lưu các giá trị này trong môi trường triển khai.
 
 ## Kiểm thử
 
@@ -106,7 +112,6 @@ Mở terminal thứ hai, đặt lại `DOTENV_CONFIG_PATH`, `DB_NAME` như trên
 
 ```powershell
 $env:TEST_API_URL='http://127.0.0.1:3002/api'
-$env:EXPECT_ODOO_OFFLINE='true'
 npm run test:workflows
 # Chạy riêng khi API kiểm thử đã được khởi động ở cổng 3005 và dùng DB test riêng.
 $env:TEST_API_URL='http://127.0.0.1:3005/api'
@@ -117,11 +122,12 @@ npm run test:currency
 npm run build
 ```
 
-- `test-workflows.js`: 15 nhóm tích hợp, gồm RBAC, INPUT, thanh toán/chênh lệch, gỡ/hủy, báo giá, kho/giờ công, sao kê/đối soát, kỳ khóa và offline registration.
-- `test-review-fixes.js`: 18 nhóm kiểm tra cho đăng ký/tách workspace, phân quyền, nhập xuất kho, giá vốn/WIP/COGS, công nợ, thuế và cách ly dữ liệu; chỉ chạy với API kiểm thử riêng ở cổng 3005.
+- `test-workflows.js`: 15 nhóm tích hợp, gồm RBAC, INPUT, thanh toán/chênh lệch, gỡ/hủy, báo giá, kho/giờ công, sao kê/đối soát, kỳ khóa và yêu cầu xác minh khi đăng ký.
+- `test-review-fixes.js`: 18 nhóm kiểm tra cho cấp workspace, phân quyền, nhập xuất kho, giá vốn/WIP/COGS, công nợ, thuế và cách ly dữ liệu. Chỉ chạy với API kiểm thử riêng ở cổng 3005. Các suite tạo doanh nghiệp cần cùng `PLATFORM_ADMIN_EMAIL` và `PLATFORM_ADMIN_PASSWORD` với API kiểm thử.
+- `node test-registration-recovery.mjs` kiểm tra đăng ký, duyệt, kích hoạt nhân viên và đặt lại mật khẩu trên API riêng ở cổng 3311. Chạy `node apps/middleware-api/test-fixtures/smtp.cjs` với `FW_SMTP_CERT`, `FW_SMTP_KEY` và `FW_SMTP_CAPTURE`. Trỏ SMTP kiểm thử đến máy chủ này với TLS bật, dùng chứng chỉ kiểm thử qua `NODE_EXTRA_CA_CERTS` và đặt `FW_SMTP_CAPTURE` cho script kiểm thử. Máy chủ ghi email vào tệp cục bộ dùng riêng cho kiểm thử.
 - `test-big-update.js`: seed 30 ngày chạy lặp, bảng kê/lịch sử, đối chiếu Dashboard với sổ và công nợ, HKD không cộng TNCN hai lần, VAT/HKD hỗn hợp, nhãn trục tiền, ngày không phát sinh, chi tiết và cách ly xưởng/quyền thợ.
 - `test-export.mjs`: XLSX thực, Unicode, STT, dữ liệu tiền dạng số, tổng và style.
-- `test-odoo-contract.js`, `test-registration-recovery.mjs`: dùng database riêng `finworkshop_upgrade_test` theo chốt an toàn của script. `test-odoo-addon.py` chạy trong Odoo shell, tạo công ty thử và rollback toàn bộ.
+- `test-odoo-contract.js`: dùng database riêng `finworkshop_upgrade_test`. `test-odoo-addon.py` chạy trong Odoo shell, tạo công ty thử và rollback toàn bộ.
 
 Kết quả bàn giao và phạm vi kiểm tra trình duyệt: [BIG-UPDATE-2026-10.md](docs/BIG-UPDATE-2026-10.md). Kiểm thử đạt trong các kịch bản được ghi nhận; không coi đó là bảo đảm mọi tình huống thực tế đã được chứng minh.
 

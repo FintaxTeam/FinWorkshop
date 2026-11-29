@@ -35,7 +35,7 @@ api.interceptors.response.use((response) => response, (error) => {
   return Promise.reject(error);
 });
 
-export type Role = 'ADMIN' | 'OWNER' | 'ACCOUNTANT' | 'WAREHOUSE' | 'WORKSHOP';
+export type Role = 'ADMIN' | 'OWNER' | 'ACCOUNTANT' | 'WAREHOUSE' | 'WORKSHOP' | 'APPLICANT';
 export type User = {
   id: string;
   email: string;
@@ -44,6 +44,7 @@ export type User = {
   roleLabel: string;
   isAdmin?: boolean;
   isOwner?: boolean;
+  accountingEnabled?: boolean;
   workshopId?: string;
   workshopName?: string;
   permissions?: { entities: string[] | '*'; actions: string[] | '*' };

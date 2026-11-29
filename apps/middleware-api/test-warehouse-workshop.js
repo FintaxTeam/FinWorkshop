@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { mkdir, writeFile } from 'node:fs/promises';
+import { provisionTestWorkshop } from './test-provision-workshop.js';
 
 const base = process.env.TEST_API_URL || 'http://127.0.0.1:3006/api';
 if (!/^http:\/\/(127\.0\.0\.1|localhost):3006\/api$/.test(base)) throw new Error('Use the isolated warehouse/workshop API on port 3006.');
@@ -30,8 +31,7 @@ async function acceptedQuotation(code) {
 
 await check('Create isolated company and log in as OWNER, WAREHOUSE and two WORKSHOP workers', async () => {
   accounts.OWNER = `${tag.toLowerCase()}@fintax.invalid`;
-  await call('POST', '/auth/register', { name: `Owner ${tag}`, email: accounts.OWNER, password, workshopName: `Warehouse Workshop ${tag}`, mode: 'CREATE_WORKSHOP' }, 'ANON', 201);
-  const login = await call('POST', '/auth/login', { email: accounts.OWNER, password }, 'ANON');
+  const login = await provisionTestWorkshop(call, tokens, { name: `Owner ${tag}`, email: accounts.OWNER, password, workshopName: `Warehouse Workshop ${tag}` });
   tokens.OWNER = login.token; users.OWNER = login.user;
   for (const role of ['WAREHOUSE', 'WORKSHOP', 'OTHER_WORKER']) {
     accounts[role] = `${tag.toLowerCase()}-${role.toLowerCase()}@fintax.invalid`;

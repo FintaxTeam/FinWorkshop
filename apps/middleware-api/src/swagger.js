@@ -69,7 +69,7 @@ export const swaggerSpec = {
               id: { type: 'string', example: 'usr_001' },
               email: { type: 'string', example: 'owner.workflow@fintax.demo' },
               name: { type: 'string', example: 'Chủ Xưởng Mẫu' },
-              role: { type: 'string', example: 'OWNER', enum: ['OWNER', 'ACCOUNTANT', 'WORKSHOP'] },
+              role: { type: 'string', example: 'OWNER', enum: ['ADMIN', 'APPLICANT', 'OWNER', 'ACCOUNTANT', 'WAREHOUSE', 'WORKSHOP'] },
               roleLabel: { type: 'string', example: 'Chủ doanh nghiệp' },
             },
           },
@@ -77,12 +77,13 @@ export const swaggerSpec = {
       },
       RegisterRequest: {
         type: 'object',
-        required: ['email', 'password', 'name'],
+        required: ['email', 'password', 'name', 'code'],
         properties: {
           email: { type: 'string', format: 'email', example: 'new.staff@fintax.demo' },
           password: { type: 'string', example: 'Password123@' },
           name: { type: 'string', example: 'Nguyễn Văn A' },
-          role: { type: 'string', example: 'ACCOUNTANT', enum: ['ACCOUNTANT', 'WORKSHOP'] },
+          code: { type: 'string', pattern: '^[0-9]{6}$' },
+          inviteToken: { type: 'string' },
         },
       },
       Transaction: {
@@ -217,10 +218,20 @@ export const swaggerSpec = {
         },
       },
     },
+    '/auth/register/email-code': {
+      post: {
+        tags: ['Xác thực & Người dùng (Auth)'],
+        summary: 'Gửi mã xác minh đăng ký qua email',
+        requestBody: { required: true, content: { 'application/json': { schema: {
+          type: 'object', required: ['email'], properties: { email: { type: 'string', format: 'email' }, inviteToken: { type: 'string' } },
+        } } } },
+        responses: { 200: { description: 'Đã gửi mã xác minh' }, 503: { description: 'Dịch vụ SMTP chưa gửi được email' } },
+      },
+    },
     '/auth/register': {
       post: {
         tags: ['Xác thực & Người dùng (Auth)'],
-        summary: 'Đăng ký tài khoản nhân viên mới (chờ OWNER duyệt)',
+        summary: 'Tạo tài khoản đã xác minh email',
         requestBody: {
           required: true,
           content: {
@@ -231,7 +242,7 @@ export const swaggerSpec = {
         },
         responses: {
           201: {
-            description: 'Đăng ký thành công, chờ kích hoạt',
+            description: 'Đăng ký thành công, trả đường dẫn hồ sơ hoặc không gian làm việc',
           },
           400: {
             description: 'Dữ liệu không hợp lệ hoặc email đã tồn tại',
@@ -254,7 +265,7 @@ export const swaggerSpec = {
     '/auth/forgot-password': {
       post: {
         tags: ['Xác thực & Người dùng (Auth)'],
-        summary: 'Yêu cầu gửi mã OTP đặt lại mật khẩu qua Gmail',
+        summary: 'Yêu cầu gửi mã OTP đặt lại mật khẩu qua SMTP',
         requestBody: {
           required: true,
           content: {
@@ -282,10 +293,10 @@ export const swaggerSpec = {
             'application/json': {
               schema: {
                 type: 'object',
-                required: ['email', 'otp', 'newPassword'],
+                required: ['email', 'code', 'newPassword'],
                 properties: {
                   email: { type: 'string', format: 'email' },
-                  otp: { type: 'string', example: '123456' },
+                  code: { type: 'string', pattern: '^[0-9]{6}$' },
                   newPassword: { type: 'string', example: 'NewPassword@2026' },
                 },
               },

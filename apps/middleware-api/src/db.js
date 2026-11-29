@@ -265,6 +265,15 @@ export async function initDb() {
   await pool.query(`CREATE TABLE IF NOT EXISTS user_invitations (
     id VARCHAR(36) PRIMARY KEY, workshop_id VARCHAR(36) NOT NULL, email VARCHAR(190) NOT NULL, role VARCHAR(40) NOT NULL,
     token_hash VARCHAR(64) NOT NULL UNIQUE, expires_at TIMESTAMP NOT NULL, used_at TIMESTAMP, created_by VARCHAR(36) NOT NULL)`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS auth_email_codes (
+    purpose VARCHAR(16) NOT NULL, email VARCHAR(190) NOT NULL, code_hash VARCHAR(64) NOT NULL,
+    issued_at TIMESTAMPTZ NOT NULL, expires_at TIMESTAMPTZ NOT NULL, consumed_at TIMESTAMPTZ,
+    attempts INT NOT NULL DEFAULT 0, PRIMARY KEY (purpose, email))`);
+  await pool.query(`CREATE TABLE IF NOT EXISTS business_applications (
+    user_id VARCHAR(36) PRIMARY KEY REFERENCES users(id), profile JSONB NOT NULL,
+    status VARCHAR(16) NOT NULL CHECK (status IN ('PENDING', 'APPROVED', 'REJECTED')),
+    review_note TEXT, workshop_id VARCHAR(36) REFERENCES workshops(id),
+    submitted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(), reviewed_at TIMESTAMPTZ)`);
   await pool.query(`CREATE TABLE IF NOT EXISTS record_business_keys (
     workshop_id VARCHAR(36) NOT NULL, entity VARCHAR(64) NOT NULL, business_key TEXT NOT NULL, record_id VARCHAR(255) NOT NULL,
     PRIMARY KEY (workshop_id, entity, business_key))`);

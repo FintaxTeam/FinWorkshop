@@ -5,6 +5,7 @@ import { useAuth } from './auth';
 import { useLanguage } from './language';
 import { CatalogPage,CustomersPage,DashboardPage,InventoryPage,InvoicesPage,PaymentsPage,QuotationsPage,ReconciliationPage,ReportsPage,SettingsPage,SuppliersPage,TransactionsPage,WorkshopPage } from './pages';
 import { clearAdminWorkshopContext,getAdminWorkshopContext,type Role,type User } from './api';
+import { Card, Hero } from './components';
 
 interface NavItem {
   to: string;
@@ -113,12 +114,20 @@ const userCanAccess = (user: User | null, entity: string) =>
   (!user?.permissions || user.permissions.entities === '*' || user.permissions.entities.includes(entity)) &&
   (!user?.permissions || user.permissions.actions === '*' || user.permissions.actions.includes('read'));
 
+function canOpenPage(user: User, item: NavItem) {
+  if (!user.isAdmin && !item.allow.includes(user.role)) return false;
+  if (item.to === '/app' && (user.accountingEnabled === false || ['WAREHOUSE', 'WORKSHOP'].includes(user.role))) return true;
+  const entity = pageAccessEntities[item.to];
+  return !entity || userCanAccess(user, entity);
+}
+
 function Gate() {
   const { user, loading } = useAuth();
   const { isEn } = useLanguage();
   const location = useLocation();
   if (loading) return <div className="flex min-h-screen items-center justify-center text-xs text-slate-500">{isEn ? 'Authenticating session…' : 'Đang xác thực phiên…'}</div>;
   if (!user) return <Navigate to="/login" replace state={{ from: `${location.pathname}${location.search}${location.hash}` }} />;
+  if (user.role === 'APPLICANT') return <Navigate to="/onboarding" replace />;
   
   // Nếu là Chủ web (Admin) và truy cập /app, chuyển hướng ngay về /admin (Trang quản trị web)
   const isAdmin = user.role === 'ADMIN' || user.isAdmin;
@@ -128,16 +137,23 @@ function Gate() {
 
   const pagePath = location.pathname.replace(/\/+$/, '') || '/app';
   const page = nav.flatMap(group => group.items).find(item => item.to === pagePath);
-  if (!isAdmin && page && !page.allow.includes(user.role)) return <Navigate to="/app" replace />;
-  const entity = pagePath === '/app' && ['WORKSHOP', 'WAREHOUSE'].includes(user.role) ? undefined : pageAccessEntities[pagePath];
-  if (entity && !userCanAccess(user, entity)) return <Navigate to="/settings" replace />;
+  if (page && !canOpenPage(user, page)) return <Navigate to={isAdmin ? '/settings' : pagePath === '/app' ? '/settings' : '/app'} replace />;
   return <Outlet />;
 }
 
 import { WorkerHome } from './RoleHome';
 function HomePage() {
   const { user } = useAuth();
-  return ['WORKSHOP', 'WAREHOUSE'].includes(user?.role || '') ? <WorkerHome /> : <DashboardPage />;
+  if (!user) return null;
+  if (['WORKSHOP', 'WAREHOUSE'].includes(user.role)) return <WorkerHome />;
+  if (user.accountingEnabled !== false) return <DashboardPage />;
+  const entries = nav.flatMap(group => group.items).filter(item => !['/app', '/settings'].includes(item.to) && canOpenPage(user, item));
+  return <>
+    <Hero title={user.workshopName || 'Bàn làm việc'} description="Quản lý báo giá, lệnh sản xuất và kho của doanh nghiệp." />
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">{entries.map(({ to, icon: Icon, label }) => <Link key={to} to={to}>
+      <Card className="flex items-center gap-3 p-5 hover:border-brand-300"><Icon size={19} aria-hidden="true" /><span className="font-medium">{label}</span></Card>
+    </Link>)}</div>
+  </>;
 }
 
 function AppShell() {
@@ -199,11 +215,7 @@ function AppShell() {
     return nav
       .map((group) => ({
         ...group,
-        items: group.items.filter(
-          (item) =>
-            item.allow.includes((user?.role || 'ACCOUNTANT') as Role) &&
-            (!pageAccessEntities[item.to] || userCanAccess(user, pageAccessEntities[item.to]))
-        ),
+        items: group.items.filter((item) => user && canOpenPage(user, item)),
       }))
       .filter((group) => group.items.length > 0);
   }, [user]);
@@ -223,8 +235,10 @@ function AppShell() {
 
   const search = (event: React.FormEvent) => {
     event.preventDefault();
-    if (searchValue.trim()) {
-      navigate(`${user?.role === 'WORKSHOP' ? '/workshop' : user?.role === 'WAREHOUSE' ? '/inventory' : '/transactions'}?q=${encodeURIComponent(searchValue)}`);
+    const items = visibleNav.flatMap(group => group.items);
+    const target = (user?.role === 'WAREHOUSE' ? ['/inventory', '/workshop'] : ['/transactions', '/quotations', '/workshop', '/inventory']).find(path => items.some(item => item.to === path));
+    if (searchValue.trim() && target) {
+      navigate(`${target}?q=${encodeURIComponent(searchValue)}`);
       setSearchOpen(false);
     }
   };
@@ -380,7 +394,7 @@ function AppShell() {
               <Bell size={16} />
             </Link>
 
-            {['OWNER', 'ACCOUNTANT'].includes(user?.role || '') && (
+            {['ADMIN', 'OWNER', 'ACCOUNTANT'].includes(user?.role || '') && (user?.permissions?.actions === '*' || user?.permissions?.actions.includes('create')) && (
               <div
                 className="relative hidden sm:block"
                 onMouseLeave={() => setQuickOpen(false)}
@@ -407,7 +421,7 @@ function AppShell() {
                         { to: '/transactions?new=1', label: 'Phiếu thu / chi quỹ', icon: Wallet },
                         { to: '/payments?new=1', label: 'Thu / Trả công nợ', icon: ArrowLeftRight },
                         { to: '/inventory?new=1', label: 'Phiếu nhập / xuất kho', icon: Boxes },
-                      ].map((q) => (
+                      ].filter(q => visibleNav.some(group => group.items.some(item => item.to === q.to.split('?')[0]))).map((q) => (
                         <Link
                           key={q.to}
                           to={q.to}

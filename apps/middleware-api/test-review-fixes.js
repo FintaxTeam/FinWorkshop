@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { writeFile } from 'node:fs/promises';
+import { provisionTestWorkshop } from './test-provision-workshop.js';
 const base=process.env.TEST_API_URL||'http://127.0.0.1:3005/api';
 if(!/^http:\/\/(127\.0\.0\.1|localhost):3005\/api$/.test(base))throw new Error('Use the isolated review-fixes API on port 3005.');
 const tag=`FIX-${Date.now()}`,date='2026-10-27',tokens={},users={},results=[];
@@ -14,10 +15,9 @@ const row=async(entity,id,role='OWNER')=>(await rows(entity,role)).find(item=>it
 async function check(name,run){try{await run();results.push({name,result:'PASS'});console.log(`PASS ${name}`);}catch(error){results.push({name,result:'FAIL',error:error.message});console.error(`FAIL ${name}: ${error.message}`);}}
 let company,otherCompany,supplier,customer,material,product,bom,quote,job,input,output,bank,issue;
 
-await check('Business registration creates a separate empty workspace and owner can log in offline',async()=>{
-  company=await call('POST','/auth/register',{name:'Chủ doanh nghiệp kiểm thử',email:`${tag.toLowerCase()}@fintax.invalid`,password:'FinTaxTest@2026',workshopName:`Doanh nghiệp ${tag}`,mode:'CREATE_WORKSHOP'},'ANON',201);
-  assert.equal(company.approvalStatus,'APPROVED');
-  const login=await call('POST','/auth/login',{email:`${tag.toLowerCase()}@fintax.invalid`,password:'FinTaxTest@2026'},'ANON');tokens.OWNER=login.token;users.OWNER=login.user;
+await check('A provisioned workspace starts empty and owner can log in offline',async()=>{
+  const login=await provisionTestWorkshop(call,tokens,{name:'Chủ doanh nghiệp kiểm thử',email:`${tag.toLowerCase()}@fintax.invalid`,password:'FinTaxTest@2026',workshopName:`Doanh nghiệp ${tag}`});
+  company=login.user; users.OWNER=login.user;
   assert.equal(login.user.role,'OWNER');assert.notEqual(login.user.workshopId,'00000000-0000-0000-0000-000000000001');assert.equal((await rows('materials')).length,0);assert.equal((await rows('products')).length,0);
   const profile=await call('GET','/workshop');assert.equal(profile.settings.currency,'VND');assert.equal(profile.settings.taxMethod,'VAT_CREDIT');
 });
@@ -29,13 +29,13 @@ await check('Create four roles and no finance access for warehouse or worker',as
   }
   await call('GET','/invoices',null,'WORKSHOP',403);await call('GET','/invoices',null,'WAREHOUSE',403);await call('GET','/users',null,'ACCOUNTANT',403);
 });
-await check('Invitation is bound to email, company, role and consumed once',async()=>{
+await check('Invitation is bound to email, company and role and requires OTP',async()=>{
   const email=`${tag.toLowerCase()}-invite@fintax.invalid`;
   const invite=await call('POST','/invitations',{email,role:'WAREHOUSE'},'OWNER',201),token=invite.path.split('=')[1];
-  await call('POST','/auth/register',{email:`wrong-${email}`,name:'Sai người nhận',password:'FinTaxTest@2026',inviteToken:token},'ANON',400);
-  const registered=await call('POST','/auth/register',{email,name:'Người được mời',password:'FinTaxTest@2026',inviteToken:token},'ANON',201);assert.equal(registered.workshopId,company.workshopId);
-  const login=await call('POST','/auth/login',{email,password:'FinTaxTest@2026'},'ANON');assert.equal(login.user.role,'WAREHOUSE');
-  await call('GET',`/invitations/${token}`,null,'ANON',404);
+  await call('POST','/auth/register/email-code',{email:`wrong-${email}`,inviteToken:token},'ANON',400);
+  const details=await call('GET',`/invitations/${token}`,null,'ANON');
+  assert.deepEqual(details,{email,role:'WAREHOUSE',workshopName:company.workshopName});
+  await call('POST','/auth/register',{email,name:'Người được mời',password:'FinTaxTest@2026',inviteToken:token},'ANON',400);
 });
 await check('Master schema rejects blank data, duplicate codes, negative cost and invented stock',async()=>{
   await call('POST','/materials',{name:'',unit:''},'OWNER',400);
@@ -68,7 +68,7 @@ await check('Inventory purchases are capitalized and not counted as operating ex
 await check('Create itemized BOM and quotation headers remain consistent after editing',async()=>{
   bom=await create('boms',{code:`${tag}-BOM`,productId:product.id,productName:product.name,version:1,items:[{materialId:material.id,quantity:2}],laborHours:0.1,laborRate:5000,machineCost:100,wasteRate:0,marginRate:0.2});
   assert.equal(bom.materialCost,2000);
-  quote=await create('quotations',{code:`${tag}-BG`,title:product.name,productId:product.id,customerId:customer.id,customerName:customer.name,bomId:bom.id,quantity:2,unitPrice:4000,taxRate:8,date});
+  quote=await create('quotations',{code:`${tag}-BG`,title:product.name,productId:product.id,customerId:customer.id,customerName:customer.name,bomId:bom.id,quantity:2,unitPrice:4000,taxRate:8,date},'ACCOUNTANT');
   quote=await call('PUT',`/quotations/${quote.id}`,{quantity:10,unitPrice:4000,taxRate:8,subtotal:40000,taxAmount:3200,total:43200},'ACCOUNTANT');
   assert.equal(quote.items[0].quantity,10);assert.equal(quote.subtotal,40000);assert.equal(quote.total,43200);
 });
@@ -125,8 +125,8 @@ await check('Opening debt has its own dated document and cannot be overwritten',
 });
 await check('Tenant records and permission settings remain isolated',async()=>{
   const email=`${tag.toLowerCase()}-other@fintax.invalid`;
-  otherCompany=await call('POST','/auth/register',{name:'Chủ doanh nghiệp khác',email,password:'FinTaxTest@2026',workshopName:'Doanh nghiệp khác'},'ANON',201);
-  const login=await call('POST','/auth/login',{email,password:'FinTaxTest@2026'},'ANON');tokens.OTHER=login.token;
+  const login=await provisionTestWorkshop(call,tokens,{name:'Chủ doanh nghiệp khác',email,password:'FinTaxTest@2026',workshopName:'Doanh nghiệp khác'},'OTHER');
+  otherCompany=login.user;
   assert.notEqual(otherCompany.workshopId,company.workshopId);assert.equal((await rows('invoices','OTHER')).length,0);
   await call('GET',`/invoices/${input.id}/details`,null,'OTHER',404);
   await call('PUT',`/materials/${material.id}`,{name:'Ghi chéo doanh nghiệp'},'OTHER',404);

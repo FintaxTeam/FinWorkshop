@@ -2,26 +2,28 @@ import { createContext,useContext,useEffect,useRef,useState,type ReactNode } fro
 import axios from 'axios';
 import { api,clearAdminWorkshopContext,type User } from './api';
 
-type AuthContextValue = { user: User | null; loading: boolean; login: (email: string, password: string) => Promise<void>; logout: () => void };
+type AuthContextValue = { user: User | null; loading: boolean; login: (email: string, password: string) => Promise<User>; refreshUser: () => Promise<void>; logout: () => void };
 const AuthContext = createContext<AuthContextValue | null>(null);
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(() => {
     try { const cached = localStorage.getItem('fintax_user'); return cached ? JSON.parse(cached) as User : null; } catch { return null; }
   });
-  const [loading, setLoading] = useState(() => Boolean(localStorage.getItem('fintax_token') && !localStorage.getItem('fintax_user')));
+  const [loading, setLoading] = useState(() => Boolean(localStorage.getItem('fintax_token')));
   const authEpoch = useRef(0);
   const logout = () => { authEpoch.current += 1; localStorage.removeItem('fintax_token'); localStorage.removeItem('fintax_user'); clearAdminWorkshopContext(); setUser(null); };
+  const refreshUser = async () => {
+    const startEpoch = authEpoch.current;
+    const { data } = await api.get('/auth/me');
+    if (authEpoch.current !== startEpoch) return;
+    setUser(data.user);
+    localStorage.setItem('fintax_user', JSON.stringify(data.user));
+  };
   useEffect(() => {
     const handleExpired = () => setUser(null);
     window.addEventListener('fintax:unauthorized', handleExpired);
     if (localStorage.getItem('fintax_token')) {
       const startEpoch = authEpoch.current;
-      api.get('/auth/me')
-        .then(({ data }) => {
-          if (authEpoch.current !== startEpoch) return;
-          setUser(data.user);
-          localStorage.setItem('fintax_user', JSON.stringify(data.user));
-        })
+      refreshUser()
         .catch(() => {
           if (authEpoch.current !== startEpoch) return;
           logout();
@@ -44,12 +46,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       response = await api.post('/auth/login', { email, password });
     }
     const { data } = response;
+    clearAdminWorkshopContext();
     localStorage.setItem('fintax_token', data.token);
     localStorage.setItem('fintax_user', JSON.stringify(data.user));
     setUser(data.user);
     setLoading(false);
+    return data.user;
   };
-  return <AuthContext.Provider value={{ user, loading, login, logout }}>{children}</AuthContext.Provider>;
+  return <AuthContext.Provider value={{ user, loading, login, refreshUser, logout }}>{children}</AuthContext.Provider>;
 }
 export function useAuth() {
   const context = useContext(AuthContext);

@@ -14,6 +14,9 @@ export async function normalizeInvoice(data, wid, executor = getPool()) {
   function resolve(value) {
     const item = records.find((row) => ['products', 'materials'].includes(row.entity) && row.id === (value.productId || value.materialId));
     if ((value.productId || value.materialId) && (!item || !active(item) || item.status==='INACTIVE')) throw businessError('Mặt hàng không tồn tại hoặc đã ngừng hoạt động.');
+    if (settings.accountingEnabled === false) {
+      return { ...value, name: value.name || item?.name, unit: item?.unit || value.unit, unitPrice: value.unitPrice ?? item?.unitCost ?? item?.price, taxRuleId: '', taxRate: 0, vatRate: 0, pitRate: 0, taxMode: 'VAT_CREDIT' };
+    }
     const ruleId = Object.hasOwn(value, 'taxRuleId') && value.taxRuleId !== undefined ? value.taxRuleId : item?.[direction === 'INPUT' ? 'inputTaxRuleId' : 'outputTaxRuleId'];
     const rule = ruleId ? records.find((row) => row.entity === 'tax-rules' && (row.id === ruleId || row.code === ruleId)) : null;
     if (ruleId && (!rule || !active(rule) || rule.status === 'INACTIVE' || (rule.effectiveFrom && date < rule.effectiveFrom) || (rule.effectiveTo && date > rule.effectiveTo))) throw businessError('Quy tắc thuế không tồn tại, ngừng áp dụng hoặc ngoài thời hạn.');
