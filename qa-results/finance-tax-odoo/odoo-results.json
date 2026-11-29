@@ -1,0 +1,35 @@
+{
+  "at": "2026-11-28T11:52:48.010Z",
+  "tag": "FIN-47ea4347",
+  "evidence": {
+    "companyId": 5,
+    "version": "16.0.1.3",
+    "invoiceId": 15
+  },
+  "results": [
+    {
+      "name": "Live Odoo 16 authenticated over :8070 using isolated QA databases",
+      "result": "PASS"
+    },
+    {
+      "name": "Pending invoice mapping has an actionable error and does not issue a CQT code",
+      "result": "PASS"
+    },
+    {
+      "name": "Configure receivable/payable, sales/purchase/bank journals and 8% taxes only in QA company",
+      "result": "PASS"
+    },
+    {
+      "name": "Retry pending invoice succeeds and maps exact VND values without duplicates",
+      "result": "PASS"
+    },
+    {
+      "name": "Sales/purchase invoices and their 50% vouchers sync to native Odoo accounting models",
+      "result": "PASS"
+    },
+    {
+      "name": "Allocation stays pending before Odoo posting; retry reconciles after posting",
+      "result": "PASS"
+    }
+  ]
+}

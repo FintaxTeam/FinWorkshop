@@ -352,34 +352,7 @@ async function syncOdooJob(job) {
   if (job.entity === 'users') await syncRegisteredUser(job.record_id, job.workshop_id || DEFAULT_WORKSHOP_ID);
   let data = decodeData(job.payload);
   if (!['users','audit-logs','file-assets','role-permissions'].includes(job.entity) && ![DEFAULT_WORKSHOP_ID,'00000000-0000-0000-0000-000000000002'].includes(job.workshop_id)) await companyForWorkshop(job.workshop_id);
-  if (job.entity === 'invoices') {
-    data = await getRecord('invoices', job.record_id, job.workshop_id) || data;
-    if (active(data) && invoiceDirection(data) === 'OUTPUT' && !data.mockTaxCode) {
-      const workshop = await getWorkshop(job.workshop_id);
-      const sentPayload = {
-        invoiceId: data.id,
-        invoiceCode: data.code,
-        invoiceDate: data.date,
-        sellerName: workshop?.name || DEFAULT_WORKSHOP_NAME,
-        sellerTaxCode: workshop?.tax_id || '0316890123',
-        buyerName: data.counterparty || 'Khách hàng',
-        buyerTaxCode: data.taxCode || '',
-        subtotal: data.subtotal || 0,
-        taxAmount: data.taxAmount || 0,
-        total: data.total || 0,
-      };
-      const response = await axios.post(`${taxApiUrl}/api/v1/invoices/issue`, sentPayload, { timeout: 5000 });
-      const sourceTotal = data.total;
-      data = await transaction(job.workshop_id, async (connection) => {
-        const current = await getRecordForUpdate('invoices', job.record_id, job.workshop_id, connection);
-        if (!current || !active(current) || current.mockTaxCode) return current || data;
-        if (current.total !== sourceTotal) throw new Error('Invoice changed during mock tax coding; retry required.');
-        const updated = { ...current, mockTaxCode: response.data.mockTaxCode, simulatedAt: response.data.issuedAt, tax_authority_code: response.data.mockTaxCode, verification: 'Đã mô phỏng' };
-        await connection.query('UPDATE records SET data = CAST(? AS JSON) WHERE workshop_id = ? AND entity = ? AND record_id = ?', [JSON.stringify(updated), job.workshop_id, 'invoices', job.record_id]);
-        return updated;
-      });
-    }
-  }
+  if (job.entity === 'invoices') data = await getRecord('invoices', job.record_id, job.workshop_id) || data;
   if (!odooSyncEntities.includes(job.entity)) {
     const error = new Error(`No Odoo mirror mapping for ${job.entity}.`);
     error.code = 'PENDING_MAPPING';
@@ -936,6 +909,7 @@ app.get('/api/integrations/status', requireAuth, async (_req, res) => {
   res.json({ odoo: status, company, currency, smtp: smtpStatus(), odooQueue: Object.fromEntries(queue.map((row) => [row.status, Number(row.total)])), tax: { type: 'MOCK', label: 'API thuế giả lập', url: taxApiUrl }, mode: 'DEMO' });
 });
 app.get('/api/tax-portal/overview', requireAuth, async (req, res) => {
+  if (!['OWNER', 'ACCOUNTANT'].includes(req.user.role) || !canEntity(req.user, 'invoices') || !canAct(req, 'read')) throw businessError('Không có quyền xem Cổng Thuế.', 403);
   const wid = req.user?.workshopId || DEFAULT_WORKSHOP_ID;
   const workshop = await getWorkshop(wid).catch(() => null);
   let portalOnline = false;
@@ -950,9 +924,10 @@ app.get('/api/tax-portal/overview', requireAuth, async (req, res) => {
   } catch {
     portalOnline = false;
   }
-  const invoices = (await listRecords('invoices', wid))
-    .filter((row) => active(row) && invoiceDirection(row) === 'OUTPUT')
-    .slice(0, 30);
+  const workshopInvoices = (await listRecords('invoices', wid)).filter((row) => active(row) && invoiceDirection(row) === 'OUTPUT');
+  const issuedCodes = new Set(workshopInvoices.map(row => row.mockTaxCode).filter(Boolean));
+  const invoices = workshopInvoices.slice(0, 30);
+  taxHistory = taxHistory.filter(row => issuedCodes.has(row.taxAuthorityCode));
   res.json({
     portalOnline,
     portalUrl: '/tax-portal',
@@ -963,6 +938,9 @@ app.get('/api/tax-portal/overview', requireAuth, async (req, res) => {
   });
 });
 app.get('/api/tax-portal/verify/:code', requireAuth, async (req, res) => {
+  if (!['OWNER', 'ACCOUNTANT'].includes(req.user.role) || !canEntity(req.user, 'invoices') || !canAct(req, 'read')) throw businessError('Không có quyền xem Cổng Thuế.', 403);
+  const invoices = await listRecords('invoices', req.user.workshopId);
+  if (!invoices.some(row => active(row) && invoiceDirection(row) === 'OUTPUT' && row.mockTaxCode === req.params.code)) return res.status(404).json({ success: false, message: 'Không tìm thấy mã hóa đơn trong xưởng.' });
   try {
     const response = await axios.get(`${taxApiUrl}/api/tax/invoice/verify/${encodeURIComponent(req.params.code)}`, { timeout: 3000 });
     res.json(response.data);

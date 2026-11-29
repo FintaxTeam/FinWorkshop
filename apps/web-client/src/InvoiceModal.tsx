@@ -21,7 +21,7 @@ export function InvoiceModal({ initial = {}, direction, onClose, onSubmit }: { i
   const buying = direction === 'INPUT';
   const dialogRef = useRef<HTMLFormElement>(null);
   useDialogFocusTrap(dialogRef, onClose, busy);
-  useEffect(() => { void Promise.all([getRecords<Row>('products'), getRecords<Row>('materials'), getRecords<Row>('tax-rules'), getRecords<Row>(buying ? 'suppliers' : 'customers')]).then(([products, materials, taxes, counterparties]) => { const activeTaxes = taxes.filter((row) => !['INACTIVE', 'CANCELLED'].includes(row.status)); setCatalog([...products.map((row) => ({ ...row, itemEntity: 'products' })), ...materials.map((row) => ({ ...row, itemEntity: 'materials' }))].filter((row: Row) => !['INACTIVE', 'CANCELLED'].includes(row.status))); setRules(activeTaxes); setPartners(counterparties.filter((row: Row) => !['INACTIVE', 'CANCELLED'].includes(row.status))); const defaultRule = activeTaxes.find((r) => r.code === 'VAT_8') || activeTaxes.find((r) => r.code === 'VAT_10') || activeTaxes[0]; if (defaultRule) setItems((prev) => prev.map((it) => it.taxRuleId ? it : { ...it, taxRuleId: defaultRule.id, taxRate: Number(defaultRule.taxRate ?? 8) })); }).catch((reason) => setError(messageOf(reason))); }, [buying]);
+  useEffect(() => { void Promise.all([getRecords<Row>('products'), getRecords<Row>('materials'), getRecords<Row>('tax-rules'), getRecords<Row>(buying ? 'suppliers' : 'customers')]).then(([products, materials, taxes, counterparties]) => { const activeTaxes = taxes.filter((row) => !['INACTIVE', 'CANCELLED'].includes(row.status)); setCatalog([...products.map((row) => ({ ...row, itemEntity: 'products' })), ...materials.map((row) => ({ ...row, itemEntity: 'materials' }))].filter((row: Row) => !['INACTIVE', 'CANCELLED'].includes(row.status))); setRules(activeTaxes); setPartners(counterparties.filter((row: Row) => !['INACTIVE', 'CANCELLED'].includes(row.status))); const defaultRule = activeTaxes.find((r) => r.code === 'VAT_8') || activeTaxes.find((r) => r.code === 'VAT_10') || activeTaxes[0]; if (defaultRule && !initial.id) setItems((prev) => prev.map((it) => it.taxRuleId ? it : { ...it, taxRuleId: defaultRule.id, taxRate: Number(defaultRule.taxRate ?? 8) })); }).catch((reason) => setError(messageOf(reason))); }, [buying]);
   const patch = (index: number, data: Row) => setItems((rows) => rows.map((row, current) => current === index ? { ...row, ...data } : row));
   const selectProduct = (index: number, id: string) => {
     const product = catalog.find((row) => row.id === id); if (!product) { patch(index, { productId: '', materialId: '', taxRuleId: '' }); return; }
@@ -219,6 +219,7 @@ export function InvoiceModal({ initial = {}, direction, onClose, onSubmit }: { i
                     }}
                     className={input}
                   >
+                    {!item.taxRuleId && <option value="">Theo chứng từ ({Number(item.taxRate || 0)}%)</option>}
                     {rules.map((rule) => (
                       <option key={rule.id} value={rule.id}>
                         {rule.name} ({rule.taxRate}%)
