@@ -13,7 +13,7 @@ import { createHash, randomBytes, createHmac, randomInt, randomUUID } from 'node
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { initDb, getPool, listRecords, getRecord, getRecordForUpdate, saveRecord, createAudit, decodeData, enqueueOdooSync, odooSyncEntities, DEFAULT_WORKSHOP_ID, DEFAULT_WORKSHOP_NAME, getWorkshop, recordBusinessKey } from './db.js';
+import { initDb, getPool, listRecords, getRecord, getRecordForUpdate, saveRecord, createAudit, decodeData, enqueueOdooSync, odooSyncEntities, DEFAULT_WORKSHOP_ID, DEFAULT_WORKSHOP_NAME, getWorkshop, recordBusinessKey, nextDocumentCode, assertSameWorkshopRecord } from './db.js';
 import { seedDemoData,seedWorkshopCatalog } from './seed.js';
 import { businessError, active, invoiceDirection, businessDate, assertCalendarDate, isValidCalendarDate, validPassword } from './accounting.js';
 import { normalizeInvoice, updateInvoicePartner, allocatePayment, unallocatePayment, voidInvoice, reviseQuotation, transaction } from './workflows.js';
@@ -92,12 +92,21 @@ async function requireAuth(req, res, next) {
     const [users] = await getPool().query('SELECT active, role, token_version, workshop_id FROM users WHERE id = ?', [req.user.id]);
     if (!users[0]?.active || users[0].role !== req.user.role) return res.status(401).json({ error: 'Tài khoản đã bị khóa hoặc quyền đã thay đổi.' });
     if (req.user.tokenVersion !== undefined && Number(users[0].token_version || 1) !== Number(req.user.tokenVersion)) return res.status(401).json({ error: 'Phiên đăng nhập đã hết hiệu lực. Vui lòng đăng nhập lại.' });
-    const wid = req.user.workshopId || users[0].workshop_id || DEFAULT_WORKSHOP_ID;
-    const [permissions] = await getPool().query('SELECT entities, actions FROM workshop_role_permissions WHERE workshop_id = ? AND role = ?', [wid, req.user.role]);
-    if (permissions[0] && roleCaps[req.user.role]) tenantPermissions.set(`${wid}:${req.user.role}`, { entities: decodeData(permissions[0].entities).filter(item => roleCaps[req.user.role].entities.includes(item)), actions: decodeData(permissions[0].actions).filter(item => roleCaps[req.user.role].actions.includes(item)) });
+    let wid = req.user.workshopId || users[0].workshop_id || DEFAULT_WORKSHOP_ID;
     req.user.roleLabel = roles[req.user.role]?.label || req.user.role;
     req.user.isAdmin = req.user.role === 'ADMIN' || req.user.email?.startsWith('admin@') || req.user.email === 'dvu150906@gmail.com';
     req.user.isOwner = req.user.role === 'OWNER';
+    const requestedWid = typeof req.headers['x-workshop-id'] === 'string' ? req.headers['x-workshop-id'].trim() : '';
+    if (req.user.isAdmin && requestedWid && requestedWid !== wid) {
+      const targetWorkshop = await getWorkshop(requestedWid);
+      if (targetWorkshop) {
+        wid = targetWorkshop.id;
+        req.user.workshopId = targetWorkshop.id;
+        req.user.workshopName = targetWorkshop.name;
+      }
+    }
+    const [permissions] = await getPool().query('SELECT entities, actions FROM workshop_role_permissions WHERE workshop_id = ? AND role = ?', [wid, req.user.role]);
+    if (permissions[0] && roleCaps[req.user.role]) tenantPermissions.set(`${wid}:${req.user.role}`, { entities: decodeData(permissions[0].entities).filter(item => roleCaps[req.user.role].entities.includes(item)), actions: decodeData(permissions[0].actions).filter(item => roleCaps[req.user.role].actions.includes(item)) });
     req.user.permissions = permissionsFor(req.user.role, wid);
     next();
   }
@@ -346,7 +355,20 @@ async function syncOdooJob(job) {
   if (job.entity === 'invoices') {
     data = await getRecord('invoices', job.record_id, job.workshop_id) || data;
     if (active(data) && invoiceDirection(data) === 'OUTPUT' && !data.mockTaxCode) {
-      const response = await axios.post(`${taxApiUrl}/api/v1/invoices/issue`, { invoiceId: data.id, invoiceCode: data.code, total: data.total, invoiceDate: data.date }, { timeout: 5000 });
+      const workshop = await getWorkshop(job.workshop_id);
+      const sentPayload = {
+        invoiceId: data.id,
+        invoiceCode: data.code,
+        invoiceDate: data.date,
+        sellerName: workshop?.name || DEFAULT_WORKSHOP_NAME,
+        sellerTaxCode: workshop?.tax_id || '0316890123',
+        buyerName: data.counterparty || 'Khách hàng',
+        buyerTaxCode: data.taxCode || '',
+        subtotal: data.subtotal || 0,
+        taxAmount: data.taxAmount || 0,
+        total: data.total || 0,
+      };
+      const response = await axios.post(`${taxApiUrl}/api/v1/invoices/issue`, sentPayload, { timeout: 5000 });
       const sourceTotal = data.total;
       data = await transaction(job.workshop_id, async (connection) => {
         const current = await getRecordForUpdate('invoices', job.record_id, job.workshop_id, connection);
@@ -493,10 +515,26 @@ let odooWorkerRunning = false;
 async function syncOdooJobs({ statuses, limit = 50, workshopId = null, jobId = null }) {
   const connection = await odooStatus();
   if (!connection.connected) throw new Error(`Odoo chưa sẵn sàng: ${connection.label}.`);
-  const [jobs] = await getPool().query(
-    `SELECT * FROM odoo_sync_jobs WHERE status IN (?) ${workshopId ? 'AND workshop_id = ?' : ''} ${jobId ? 'AND id = ?' : ''} ORDER BY CASE WHEN entity = 'users' THEN 0 ELSE 1 END, created_at ASC LIMIT ?`,
-    [statuses, ...(workshopId ? [workshopId] : []), ...(jobId ? [jobId] : []), limit],
-  );
+  // Fair Round-Robin across workshops when running global background sync so one tenant's bulk queue never starves others
+  const [jobs] = (!workshopId && !jobId)
+    ? await getPool().query(
+      `SELECT id, workshop_id, entity, record_id, payload, status, attempts, last_error, operation, created_at, updated_at
+       FROM (
+         SELECT *, ROW_NUMBER() OVER (
+           PARTITION BY workshop_id
+           ORDER BY CASE WHEN entity = 'users' THEN 0 ELSE 1 END, created_at ASC, id ASC
+         ) AS tenant_rank
+         FROM odoo_sync_jobs
+         WHERE status IN (?)
+       ) ranked
+       ORDER BY tenant_rank ASC, created_at ASC
+       LIMIT ?`,
+      [statuses, limit],
+    )
+    : await getPool().query(
+      `SELECT * FROM odoo_sync_jobs WHERE status IN (?) ${workshopId ? 'AND workshop_id = ?' : ''} ${jobId ? 'AND id = ?' : ''} ORDER BY CASE WHEN entity = 'users' THEN 0 ELSE 1 END, created_at ASC LIMIT ?`,
+      [statuses, ...(workshopId ? [workshopId] : []), ...(jobId ? [jobId] : []), limit],
+    );
   const results = [];
   for (const job of jobs) {
     const [claim] = await getPool().query(
@@ -1628,9 +1666,15 @@ app.post('/api/:entity', requireAuth, requireEntity, async (req, res) => {
     value.paidAmount = 0; value.settledAmount = 0; value.openBalance = finiteAmount(value.total); value.paymentStatus = 'UNPAID';
     value.status = 'REVIEW_REQUIRED'; value.verification ||= 'Chờ rà soát thủ công';
     value.statusHistory = [{ status: value.status, at: new Date().toISOString(), actor: req.user.name, note: 'Tạo hóa đơn; chờ rà soát thủ công.' }];
+    if (!String(value.code || '').trim()) {
+      value.code = await nextDocumentCode(wid, 'invoices', 'HĐ');
+    }
   }
   if (entity === 'tax-periods' && (req.user.role !== 'OWNER' || value.status === 'LOCKED')) throw businessError('Chỉ Chủ xưởng tạo kỳ mở; dùng thao tác khóa kỳ.', 403);
   if (entity === 'quotations') {
+    if (value.parentQuoteId) await assertSameWorkshopRecord('quotations', value.parentQuoteId, wid, 'Báo giá gốc');
+    if (value.customerId) await assertSameWorkshopRecord('customers', value.customerId, wid, 'Khách hàng');
+    if (!String(value.code || '').trim()) value.code = await nextDocumentCode(wid, 'quotations', 'BG');
     const now = new Date().toISOString();
     value.createdBy = req.user.id;
     value.createdByName = req.user.name;
@@ -1651,15 +1695,18 @@ app.post('/api/:entity', requireAuth, requireEntity, async (req, res) => {
     value.version = 1;
   }
   if (entity === 'production-orders') {
+    if (value.quotationId) await assertSameWorkshopRecord('quotations', value.quotationId, wid, 'Báo giá nguồn');
     if(value.assignedTo){const [assigned]=await getPool().query('SELECT id FROM users WHERE workshop_id=? AND active=TRUE AND (id=? OR full_name=?)',[wid,value.assignedTo,value.assignedTo]);if(!assigned[0])throw businessError('Người phụ trách không thuộc doanh nghiệp.');}
     value.quantity = value.quantity ?? 1;
     if(!Number.isFinite(Number(value.quantity))||Number(value.quantity)<=0)throw businessError('Số lượng lệnh phải lớn hơn 0.');
     if(value.productId){const product=await getRecord('products',value.productId,wid);if(!product||!active(product)||product.status==='INACTIVE')throw businessError('Sản phẩm không thuộc doanh nghiệp hoặc đã ngừng hoạt động.');value.productName=product.name;}
     if(value.bomId){const bom=await getRecord('boms',value.bomId,wid);if(!bom||!active(bom)||bom.status==='INACTIVE'||bom.productId&&bom.productId!==value.productId)throw businessError('Định mức không tồn tại, đã ngừng dùng hoặc không khớp sản phẩm.');value.bom=structuredClone(bom);value.laborRate=bom.laborRate;value.plannedLaborHours=Number(bom.laborHours||0)*Number(value.quantity);value.plannedMachineCost=Number(bom.machineCost||0)*Number(value.quantity);}
-    if(!String(value.productName||'').trim())throw businessError('Nhập sản phẩm hoặc dịch vụ cho lệnh.');value.code ||= `SX-${Date.now()}`;
+    if(!String(value.productName||'').trim())throw businessError('Nhập sản phẩm hoặc dịch vụ cho lệnh.');
+    if(!String(value.code||'').trim()) value.code = await nextDocumentCode(wid, 'production-orders', 'SX');
     value.status='DRAFT'; value.progress=0; value.laborHours=0; value.date ||= businessDate();
   }
   if (entity === 'payments') {
+    if (!String(value.code || '').trim()) value.code = await nextDocumentCode(wid, 'payments', value.direction === 'PAID' ? 'PC' : 'PT');
     value.allocatedAmount = 0; value.unallocatedAmount = finiteAmount(value.amount); value.status = 'CONFIRMED';
     if (finiteAmount(value.amount) <= 0) throw businessError('Số tiền phải lớn hơn 0.');
     if (value.counterpartyId) {
@@ -1672,6 +1719,8 @@ app.post('/api/:entity', requireAuth, requireEntity, async (req, res) => {
   if (['transactions', 'payments', 'invoices', 'stock-movements', 'labor-logs', 'payment-allocations', 'reconciliations'].includes(entity)) value.date = assertCalendarDate(value.date || businessDate(), 'Ngày chứng từ', true);
   if (entity === 'tax-periods') { assertCalendarDate(value.startDate, 'Ngày bắt đầu kỳ', true); assertCalendarDate(value.endDate, 'Ngày kết thúc kỳ', true); if (value.endDate < value.startDate) throw businessError('Nhập ngày bắt đầu/kết thúc kỳ hợp lệ.'); value.status = 'OPEN'; }
   if (entity === 'reconciliations') {
+    if (value.invoiceId) await assertSameWorkshopRecord('invoices', value.invoiceId, wid, 'Hóa đơn đối soát');
+    if (value.paymentId) await assertSameWorkshopRecord('payments', value.paymentId, wid, 'Phiếu thanh toán đối soát');
     value.status = 'UNRESOLVED';
     delete value.source;
     delete value.transactionId;
@@ -2046,7 +2095,7 @@ app.post('/api/:entity/:id/actions/:action', requireAuth, requireEntity, async (
     }
     if (req.body?.dueDate !== undefined && String(req.body.dueDate || '').trim() !== '') assertCalendarDate(String(req.body.dueDate), 'Hạn hoàn thành', true);
     if(req.body.assignedTo){const [assigned]=await getPool().query("SELECT id FROM users WHERE workshop_id=? AND active=TRUE AND approval_status='APPROVED' AND role='WORKSHOP' AND (id=? OR full_name=?)",[wid,req.body.assignedTo,req.body.assignedTo]);if(!assigned[0])throw businessError('Chọn thợ xưởng đang hoạt động trong doanh nghiệp.');}
-    const code = `SX-${new Date().getFullYear()}-${randomUUID().replaceAll('-', '').slice(0, 6).toUpperCase()}`;
+    const code = await nextDocumentCode(wid, 'production-orders', 'SX');
     createdProduction = { id: randomUUID(), code, quotationId: before.id, quotationCode: before.code, productName: before.title, customerName: before.customerName, quantity: finiteAmount(before.quantity), productId: targetProductId, bomId: before.bomId || null, bom: before.bom ? structuredClone(before.bom) : null, items: structuredClone(before.items || []), laborRate: finiteAmount(before.laborRate), plannedLaborHours: finiteAmount(before.laborHours)*finiteAmount(before.quantity), laborHours: 0, plannedMachineCost: finiteAmount(before.machineCost)*finiteAmount(before.quantity), costEstimate: finiteAmount(before.costEstimate)*finiteAmount(before.quantity), date: businessDate(), assignedTo: String(req.body?.assignedTo || ''), stage: req.body?.assignedTo ? 'Chờ bắt đầu' : 'Chờ phân công', progress: 0, status: 'DRAFT', dueDate: String(req.body?.dueDate || ''), workshopId: wid };
     after.productionOrderId = createdProduction.id; after.productionCreatedAt = new Date().toISOString();
   }

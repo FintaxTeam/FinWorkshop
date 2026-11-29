@@ -26,6 +26,13 @@ export async function initWebsiteInquiries(database = getPool()) {
     responded_by VARCHAR(120),
     updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
   )`);
+  await database.query(`ALTER TABLE website_inquiries ADD COLUMN IF NOT EXISTS status VARCHAR(30) NOT NULL DEFAULT 'NEW'`);
+  await database.query(`ALTER TABLE website_inquiries ADD COLUMN IF NOT EXISTS admin_notes TEXT`);
+  await database.query(`ALTER TABLE website_inquiries ADD COLUMN IF NOT EXISTS reply_subject VARCHAR(255)`);
+  await database.query(`ALTER TABLE website_inquiries ADD COLUMN IF NOT EXISTS reply_message TEXT`);
+  await database.query(`ALTER TABLE website_inquiries ADD COLUMN IF NOT EXISTS responded_at TIMESTAMPTZ`);
+  await database.query(`ALTER TABLE website_inquiries ADD COLUMN IF NOT EXISTS responded_by VARCHAR(120)`);
+  await database.query(`ALTER TABLE website_inquiries ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP`);
 }
 
 export function validateWebsiteInquiry(body) {

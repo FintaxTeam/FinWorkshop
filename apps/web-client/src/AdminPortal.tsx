@@ -10,7 +10,7 @@ import {
   Calculator, UserPlus, History, UserCheck, ShieldAlert, ListFilter,
   ArrowRight, Play, Eye
 } from 'lucide-react';
-import { api, messageOf } from './api';
+import { api, clearAdminWorkshopContext, messageOf, setAdminWorkshopContext } from './api';
 import { useAuth } from './auth';
 import { useLanguage } from './language';
 import { useToast } from './components';
@@ -881,6 +881,7 @@ export default function AdminPortal() {
           <div className="flex items-center gap-2">
             <Link
               to="/app?view=workshop"
+              onClick={() => clearAdminWorkshopContext()}
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:bg-slate-50 hover:text-brand-700 transition shadow-2xs"
               title="Chuyển đến Bàn làm việc của Chủ xưởng (Nghiệp vụ sản xuất & Kế toán)"
             >
@@ -1811,9 +1812,10 @@ export default function AdminPortal() {
                           </td>
                           <td className="px-4 py-3.5 text-right whitespace-nowrap space-x-1.5">
                             <Link
-                              to={`/app?view=workshop`}
+                              to="/app?view=workshop"
+                              onClick={() => setAdminWorkshopContext(w.id, w.name)}
                               className="rounded-lg border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-50 shadow-2xs"
-                              title="Truy cập Bàn làm việc Xưởng này"
+                              title={`Truy cập Bàn làm việc của ${w.name}`}
                             >
                               Vào Bàn làm việc
                             </Link>

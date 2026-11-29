@@ -1,4 +1,4 @@
-import { createContext,useContext,useEffect,useRef,useState,type FormEvent,type ReactNode,type RefObject } from 'react';
+import { createContext,useCallback,useContext,useEffect,useRef,useState,type FormEvent,type ReactNode,type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { Link } from 'react-router-dom';
 import { Check,ChevronRight,CircleAlert,Info,LoaderCircle,Plus,Search,X,type LucideIcon } from 'lucide-react';
@@ -511,10 +511,14 @@ type ToastItem = { id: number; message: string; kind: 'success' | 'error' | 'inf
 const ToastContext = createContext<(message: string, kind?: ToastItem['kind']) => void>(() => undefined);
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<ToastItem[]>([]);
-  const push = (message: string, kind: ToastItem['kind'] = 'success') => {
-    const id = Date.now() + Math.random(); setItems((prev) => [...prev, { id, message, kind }]);
+  const push = useCallback((message: string, kind: ToastItem['kind'] = 'success') => {
+    const id = Date.now() + Math.random();
+    setItems((prev) => {
+      if (prev.some((entry) => entry.message === message && entry.kind === kind)) return prev;
+      return [...prev.slice(-4), { id, message, kind }];
+    });
     window.setTimeout(() => setItems((prev) => prev.filter((item) => item.id !== id)), 4200);
-  };
+  }, []);
   return <ToastContext.Provider value={push}>
     {children}
     <div className="fixed bottom-4 right-4 z-[80] flex w-[calc(100%-2rem)] max-w-sm flex-col gap-2">

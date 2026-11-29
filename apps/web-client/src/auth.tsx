@@ -1,6 +1,6 @@
 import { createContext,useContext,useEffect,useRef,useState,type ReactNode } from 'react';
 import axios from 'axios';
-import { api,type User } from './api';
+import { api,clearAdminWorkshopContext,type User } from './api';
 
 type AuthContextValue = { user: User | null; loading: boolean; login: (email: string, password: string) => Promise<void>; logout: () => void };
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -10,7 +10,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   });
   const [loading, setLoading] = useState(() => Boolean(localStorage.getItem('fintax_token') && !localStorage.getItem('fintax_user')));
   const authEpoch = useRef(0);
-  const logout = () => { authEpoch.current += 1; localStorage.removeItem('fintax_token'); localStorage.removeItem('fintax_user'); setUser(null); };
+  const logout = () => { authEpoch.current += 1; localStorage.removeItem('fintax_token'); localStorage.removeItem('fintax_user'); clearAdminWorkshopContext(); setUser(null); };
   useEffect(() => {
     const handleExpired = () => setUser(null);
     window.addEventListener('fintax:unauthorized', handleExpired);

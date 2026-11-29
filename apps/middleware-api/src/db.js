@@ -289,6 +289,16 @@ export async function initDb() {
   await pool.query("ALTER TABLE odoo_sync_jobs ADD COLUMN IF NOT EXISTS operation VARCHAR(40) DEFAULT 'UPSERT'");
   await pool.query('CREATE INDEX IF NOT EXISTS ix_records_invoice_alloc ON records (workshop_id, entity, (data->>\'invoiceId\'))');
   await pool.query('CREATE INDEX IF NOT EXISTS ix_records_payment_alloc ON records (workshop_id, entity, (data->>\'paymentId\'))');
+
+  // 9. Per-tenant atomic document sequences (HĐ-0001, BG-0001, SX-0001 per workshop)
+  await pool.query(`CREATE TABLE IF NOT EXISTS document_sequences (
+    workshop_id VARCHAR(36) NOT NULL,
+    entity VARCHAR(64) NOT NULL,
+    period_key VARCHAR(16) NOT NULL DEFAULT 'ALL',
+    last_value INT NOT NULL DEFAULT 0,
+    updated_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (workshop_id, entity, period_key)
+  )`);
 }
 
 export function getPool() {
@@ -314,6 +324,28 @@ export async function getWorkshop(id, executor = getPool()) {
   const wid = id || DEFAULT_WORKSHOP_ID;
   const [rows] = await executor.query('SELECT id, name, code, tax_id, owner_id, active, settings, created_at FROM workshops WHERE id = ? LIMIT 1', [wid]);
   return rows[0] || null;
+}
+
+export async function nextDocumentCode(wid, entity, prefix, executor = getPool(), periodKey = 'ALL') {
+  if (!wid) throw businessError('Thiếu mã doanh nghiệp khi sinh số chứng từ.', 400);
+  const [rows] = await executor.query(
+    `INSERT INTO document_sequences (workshop_id, entity, period_key, last_value, updated_at)
+     VALUES (?, ?, ?, 1, CURRENT_TIMESTAMP)
+     ON CONFLICT (workshop_id, entity, period_key)
+     DO UPDATE SET last_value = document_sequences.last_value + 1, updated_at = CURRENT_TIMESTAMP
+     RETURNING last_value`,
+    [wid, entity, periodKey]
+  );
+  const seq = Number(rows[0]?.last_value || 1);
+  return `${prefix}-${String(seq).padStart(4, '0')}`;
+}
+
+export async function assertSameWorkshopRecord(entity, id, wid, label = 'Hồ sơ tham chiếu', executor = getPool()) {
+  if (!id) return null;
+  if (!wid) throw businessError('Thiếu mã doanh nghiệp.', 400);
+  const record = await getRecord(entity, id, wid, executor);
+  if (!record) throw businessError(`${label} không tồn tại hoặc không thuộc doanh nghiệp hiện tại.`, 403);
+  return record;
 }
 
 export async function listRecords(entity, workshopIdOrExecutor = DEFAULT_WORKSHOP_ID, maybeExecutor = null) {

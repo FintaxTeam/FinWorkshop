@@ -59,6 +59,7 @@ export async function transaction(wid, callback) {
   const connection = await getPool().getConnection();
   try {
     await connection.beginTransaction();
+    await connection.query("SELECT set_config('app.current_workshop_id', ?, true)", [String(wid || '')]);
     await connection.query('SELECT pg_advisory_xact_lock(hashtext(?))', [`period:${wid}`]);
     const result = await callback(connection);
     await connection.commit();

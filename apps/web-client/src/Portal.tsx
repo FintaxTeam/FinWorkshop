@@ -4,7 +4,7 @@ import { ArrowLeftRight,Bell,Boxes,BriefcaseBusiness,ChevronDown,ChevronUp,Eye,E
 import { useAuth } from './auth';
 import { useLanguage } from './language';
 import { CatalogPage,CustomersPage,DashboardPage,InventoryPage,InvoicesPage,PaymentsPage,QuotationsPage,ReconciliationPage,ReportsPage,SettingsPage,SuppliersPage,TransactionsPage,WorkshopPage } from './pages';
-import { type Role,type User } from './api';
+import { clearAdminWorkshopContext,getAdminWorkshopContext,type Role,type User } from './api';
 
 interface NavItem {
   to: string;
@@ -229,8 +229,25 @@ function AppShell() {
     }
   };
 
+  const adminWorkshop = user?.isAdmin ? getAdminWorkshopContext() : null;
+
   return (
     <div className="min-h-screen bg-[#F8FAFC] flex flex-col">
+      {adminWorkshop && (
+        <div className="bg-slate-900 text-white px-4 py-1.5 text-xs flex flex-wrap items-center justify-between gap-2">
+          <span className="inline-flex items-center gap-2">
+            <span className="h-2 w-2 rounded-full bg-emerald-400" />
+            <span>Chế độ Quản trị viên · Đang xem dữ liệu riêng của xưởng: <strong className="font-bold text-white">{adminWorkshop.name}</strong></span>
+          </span>
+          <button
+            type="button"
+            onClick={() => { clearAdminWorkshopContext(); navigate('/admin'); }}
+            className="rounded-md border border-white/20 bg-white/10 px-2.5 py-0.5 text-[11px] font-semibold text-white hover:bg-white/20 transition"
+          >
+            ← Quay lại trang Quản trị (/admin)
+          </button>
+        </div>
+      )}
       {/* 1. TOP NAVIGATION BAR */}
       <header className="sticky top-0 z-40 bg-white text-slate-800 border-b border-slate-200 shadow-xs">
         <div className="mx-auto flex h-14 items-center justify-between px-3 sm:px-6">
