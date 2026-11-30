@@ -263,7 +263,7 @@ function AppShell() {
         </div>
       )}
       {/* 1. TOP NAVIGATION BAR */}
-      <header className="sticky top-0 z-40 bg-white text-slate-800 border-b border-slate-200 shadow-xs">
+      <header data-workspace-header className="sticky top-0 z-40 bg-white text-slate-800 border-b border-slate-200 shadow-xs">
         <div className="mx-auto flex h-14 items-center justify-between px-3 sm:px-6">
           {/* Left: Brand & Workshop Badge */}
           <div className="flex items-center gap-3">

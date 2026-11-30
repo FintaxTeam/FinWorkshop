@@ -5,6 +5,7 @@ import { AuthProvider } from './auth';
 import { LanguageProvider } from './language';
 import App from './App';
 import './index.css';
+import ChristmasTheme from './ChristmasTheme';
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
@@ -12,6 +13,7 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
       <AuthProvider>
         <LanguageProvider>
           <App />
+          <ChristmasTheme />
         </LanguageProvider>
       </AuthProvider>
     </BrowserRouter>

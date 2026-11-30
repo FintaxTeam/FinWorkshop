@@ -859,7 +859,7 @@ export default function AdminPortal() {
   return (
     <div className="min-h-screen bg-slate-50/60 font-sans text-slate-900">
       {/* 1. TOP HEADER - ADMIN BRANDING & QUICK SWITCHER */}
-      <header className="sticky top-0 z-40 border-b border-slate-200/90 bg-white/95 backdrop-blur-md shadow-2xs">
+      <header data-workspace-header className="sticky top-0 z-40 border-b border-slate-200/90 bg-white/95 backdrop-blur-md shadow-2xs">
         <div className="mx-auto flex h-14 max-w-7xl items-center justify-between px-4 sm:px-6">
           <div className="flex items-center gap-3">
             <Link to="/admin" className="flex items-center gap-2 group">
