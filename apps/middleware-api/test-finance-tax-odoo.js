@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import XLSX from 'xlsx';
 import { businessDate } from './src/accounting.js';
+import { provisionTestWorkshop } from './test-provision-workshop.js';
 
 const base = process.env.FINANCE_QA_API_URL || 'http://127.0.0.1:3007/api';
 assert.match(base, /^http:\/\/(127\.0\.0\.1|localhost):3007\/api$/, 'Use isolated finance QA API on port 3007.');
@@ -26,8 +27,8 @@ let customer, supplier, bank, cash, output, input, receipt, payment, allocation,
 
 await check('Create isolated company and authenticate OWNER, ACCOUNTANT, WAREHOUSE and WORKSHOP', async () => {
   accounts.OWNER = `${tag.toLowerCase()}@fintax.invalid`;
-  await call('POST', '/auth/register', { name: `Chủ xưởng ${tag}`, email: accounts.OWNER, password, workshopName: `Tài chính QA ${tag}`, mode: 'CREATE_WORKSHOP' }, 'ANON', 201);
-  const owner = await call('POST', '/auth/login', { email: accounts.OWNER, password }, 'ANON'); tokens.OWNER = owner.token; users.OWNER = owner.user;
+  const owner = await provisionTestWorkshop(call, tokens, { name: `Chủ xưởng ${tag}`, email: accounts.OWNER, password, workshopName: `Tài chính QA ${tag}` });
+  users.OWNER = owner.user;
   for (const role of ['ACCOUNTANT', 'WAREHOUSE', 'WORKSHOP']) {
     accounts[role] = `${tag.toLowerCase()}-${role.toLowerCase()}@fintax.invalid`;
     await create('users', { email: accounts[role], name: `${role} ${tag}`, role, password }, 'OWNER');
@@ -111,8 +112,8 @@ await check('LOCKED period blocks edit/delete, date escape, new postings and all
 await check('Tax bridge is restricted to finance roles and history is scoped to the current workshop', async () => {
   for (const role of ['WAREHOUSE', 'WORKSHOP']) { await call('GET', '/tax-portal/overview', undefined, role, 403); await call('GET', `/tax-portal/verify/${output.mockTaxCode}`, undefined, role, 403); }
   const own = await call('GET', '/tax-portal/overview', undefined, 'ACCOUNTANT'); assert.ok(own.taxHistory.some(item => item.invoiceId === output.id)); assert.ok(own.taxHistory.every(item => own.invoices.some(invoice => invoice.id === item.invoiceId)));
-  const email = `${tag.toLowerCase()}-other@fintax.invalid`; await call('POST', '/auth/register', { name: 'Chủ xưởng khác', email, password, workshopName: `Khác ${tag}`, mode: 'CREATE_WORKSHOP' }, 'ANON', 201);
-  const other = await call('POST', '/auth/login', { email, password }, 'ANON'); tokens.OTHER = other.token;
+  const email = `${tag.toLowerCase()}-other@fintax.invalid`;
+  await provisionTestWorkshop(call, tokens, { name: 'Chủ xưởng khác', email, password, workshopName: `Khác ${tag}` }, 'OTHER');
   assert.deepEqual((await call('GET', '/tax-portal/overview', undefined, 'OTHER')).taxHistory, []);
   await call('GET', `/tax-portal/verify/${output.mockTaxCode}`, undefined, 'OTHER', 404);
 });

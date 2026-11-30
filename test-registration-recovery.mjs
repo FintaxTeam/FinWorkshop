@@ -1,18 +1,108 @@
-import 'dotenv/config';
-import fs from 'node:fs/promises';
 import assert from 'node:assert/strict';
-import jwt from 'jsonwebtoken';
-import { initDb,getPool,DEFAULT_WORKSHOP_ID } from './apps/middleware-api/src/db.js';
-if(process.env.DB_NAME !== 'finworkshop_upgrade_test') throw new Error('Use isolated finworkshop_upgrade_test database.');
-const {id,email,password}=JSON.parse(await fs.readFile('apps/middleware-api/test-registration.json','utf8'));
-await initDb();
-try{
- const [users]=await getPool().query("SELECT id,full_name FROM users WHERE role='OWNER' AND workshop_id=? AND active=TRUE LIMIT 1",[DEFAULT_WORKSHOP_ID]);
- const token=jwt.sign({id:users[0].id,name:users[0].full_name,role:'OWNER',workshopId:DEFAULT_WORKSHOP_ID},process.env.JWT_SECRET||'local-development-secret-change-me',{expiresIn:'10m'});
- const response=await fetch(`http://127.0.0.1:3003/api/users/${id}/status`,{method:'PATCH',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify({active:true})});
- const approved=await response.json();assert.equal(response.status,200,JSON.stringify(approved));assert.equal(approved.active,true);assert.equal(approved.odooSyncStatus,'SYNCED');
- const login=await fetch('http://127.0.0.1:3003/api/auth/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({email,password})});assert.equal(login.status,200,JSON.stringify(await login.json()));
- // Leave this throwaway registration suspended after proving recovery.
- const suspend=await fetch(`http://127.0.0.1:3003/api/users/${id}/status`,{method:'PATCH',headers:{Authorization:`Bearer ${token}`,'Content-Type':'application/json'},body:JSON.stringify({active:false})});assert.equal(suspend.status,200);
- console.log('PASS Live Odoo recovery: offline registration -> owner approval -> SYNCED + active -> login, test user suspended afterwards');
-}catch(error){console.error(error);process.exitCode=1;}finally{await getPool().end();}
+import { readFile } from 'node:fs/promises';
+const base = process.env.TEST_API_URL || 'http://127.0.0.1:3311/api';
+assert.match(base, /^http:\/\/(127\.0\.0\.1|localhost):3311\/api$/, 'Use the isolated API on port 3311.');
+const { PLATFORM_ADMIN_EMAIL, PLATFORM_ADMIN_PASSWORD, FW_SMTP_CAPTURE } = process.env;
+assert.ok(PLATFORM_ADMIN_EMAIL && PLATFORM_ADMIN_PASSWORD && FW_SMTP_CAPTURE, 'Set the isolated admin credentials and the SMTP capture file path.');
+const tag = Date.now();
+const owner = 'admin@business-' + tag + '.test';
+const employee = 'warehouse-' + tag + '@business.test';
+const password = 'TestPassword-2026$';
+async function request(method, path, options = {}) {
+  const { body, token, headers = {} } = options;
+  const response = await fetch(base + path, { method, headers: { ...headers, ...(body ? { 'Content-Type': 'application/json' } : {}), ...(token ? { Authorization: 'Bearer ' + token } : {}) }, body: body ? JSON.stringify(body) : undefined });
+  return [response.status, await response.json()];
+}
+async function call(method, path, status, options = {}) {
+  const [actual, data] = await request(method, path, options);
+  assert.equal(actual, status, method + ' ' + path + ' ' + JSON.stringify(data));
+  return data;
+}
+async function otp(path, email, inviteToken) {
+  const result = await call('POST', path, 200, { body: { email, inviteToken } });
+  assert.deepEqual(Object.keys(result).sort(), ['message', 'ok']);
+  const messages = (await readFile(FW_SMTP_CAPTURE, 'utf8')).trim().split('\n').map(JSON.parse);
+  const msg = messages.findLast(message => message.recipients.some(rcpt => rcpt.includes('<' + email + '>')));
+  assert.ok(msg, 'SMTP envelope for correct recipient');
+  const code = msg.text.match(/\b\d{6}\b(?=\.)/)?.[0];
+  assert.ok(code, 'OTP in email body');
+  return code;
+}
+const login = (email, password) => call('POST', '/auth/login', 200, { body: { email, password } });
+async function main() {
+  const admin = await login(PLATFORM_ADMIN_EMAIL, PLATFORM_ADMIN_PASSWORD);
+  assert.equal(admin.user.isAdmin, true);
+  const code = await otp('/auth/register/email-code', owner);
+  await call('POST', '/auth/register/email-code', 429, { body: { email: owner } });
+  const ownerForm = { name: 'Business Owner', email: owner, password };
+  await call('POST', '/auth/register', 400, { body: ownerForm });
+  const wrong = code === '123456' ? '654321' : '123456';
+  await call('POST', '/auth/register', 400, { body: { ...ownerForm, code: wrong } });
+  const attempts = await Promise.all([1, 2].map(() => request('POST', '/auth/register', { body: { ...ownerForm, code } })));
+  assert.deepEqual(attempts.map(x => x[0]).sort(), [201, 400]);
+  const applicant = await login(owner, password);
+  assert.equal(applicant.user.role, 'APPLICANT');
+  assert.equal(applicant.user.isAdmin, false);
+  await call('GET', '/workshop', 403, applicant);
+  await call('GET', '/admin/applications', 403, applicant);
+  const profile = { name: 'Workshop QA ' + tag, phone: '0901234567', address: 'District 1, Vietnam', taxId: '0101234567', needs: 'Warehouse', accountingEnabled: false, accountingRegime: 'HKD_TT152', staff: [{ email: employee, role: 'WAREHOUSE' }] };
+  await call('PUT', '/onboarding', 400, { ...applicant, body: { ...profile, staff: [{ email: employee, role: 'ADMIN' }] } });
+  await call('PUT', '/onboarding', 200, { ...applicant, body: profile });
+  await call('PUT', '/onboarding', 409, { ...applicant, body: profile });
+  const row = (await call('GET', '/admin/applications', 200, admin)).find(a => a.email === owner);
+  assert.equal(row.status, 'PENDING');
+  assert.equal(row.workshop_id, null);
+  const reviewPath = '/admin/applications/' + row.user_id + '/review';
+  await call('POST', reviewPath, 200, { ...admin, body: { decision: 'REJECTED', note: 'Update address' } });
+  assert.equal((await call('GET', '/onboarding', 200, applicant)).application.review_note, 'Update address');
+  await call('PUT', '/onboarding', 200, { ...applicant, body: { ...profile, address: 'District 3, Vietnam' } });
+  const decision = { decision: 'APPROVED', accountingEnabled: false, accountingRegime: 'HKD_TT152' };
+  const review = await call('POST', reviewPath, 200, { ...admin, body: decision });
+  assert.equal(review.invitations.length, 1);
+  await call('POST', reviewPath, 409, { ...admin, body: decision });
+  await call('GET', '/auth/me', 401, applicant);
+  const approved = await login(owner, password);
+  assert.equal(approved.user.role, 'OWNER');
+  assert.equal(approved.user.accountingEnabled, false);
+  await call('GET', '/admin/applications', 403, approved);
+  await call('POST', '/users', 400, { ...approved, body: { email: 'new-' + owner, name: 'Invalid role', role: 'ADMIN', password } });
+  const workshop = await call('GET', '/workshop', 200, { ...approved, headers: { 'X-Workshop-Id': '00000000-0000-0000-0000-000000000001' } });
+  assert.equal(workshop.id, review.workshopId);
+  assert.equal(workshop.settings.address, 'District 3, Vietnam');
+  assert.equal(workshop.settings.accountingRegime, 'HKD_TT152');
+  await call('GET', '/workshop', 200, { ...admin, headers: { 'X-Workshop-Id': workshop.id } });
+  for (const path of ['/invoices','/reports/sme','/reports/books','/dashboard','/tax-portal/overview','/transactions','/tax-rules']) await call('GET', path, 403, approved);
+  const quote = await call('POST', '/quotations', 201, { ...approved, body: { title: 'Part quote', customerName: 'Client', quantity: 2, unitPrice: 10000, taxRate: 10 } });
+  assert.equal(quote.total, 20000);
+  const product = await call('POST', '/products', 201, { ...approved, body: { name: 'Steel part', unit: 'set', price: 10000 } });
+  await call('POST', '/stock-movements', 201, { ...approved, body: { type: 'OPENING', productId: product.id, quantity: 5, unitCost: 4000, note: 'Confirmed opening stock' } });
+  await call('POST', '/stock-movements', 201, { ...approved, body: { type: 'DELIVERY', productId: product.id, quantity: 2 } });
+  await call('GET', '/production-orders', 200, approved);
+  const token = new URL(review.invitations[0].path, base).searchParams.get('invite');
+  await call('POST', '/auth/register/email-code', 400, { body: { email: 'wrong@business.test', inviteToken: token } });
+  const inviteCode = await otp('/auth/register/email-code', employee, token);
+  await call('POST', '/auth/register', 201, { body: { email: employee, inviteToken: token, code: inviteCode, password, name: 'Warehouse user' } });
+  await call('GET', '/invitations/' + token, 404);
+  const staff = await login(employee, password);
+  assert.equal(staff.user.role, 'WAREHOUSE');
+  assert.equal(staff.user.workshopId, approved.user.workshopId);
+  await call('GET', '/materials', 200, staff);
+  await call('PUT', '/role-permissions/WAREHOUSE', 200, { ...approved, body: { entities: ['production-orders'], actions: ['read'] } });
+  await call('GET', '/materials', 403, staff);
+  await call('GET', '/production-orders', 200, staff);
+  await call('GET', '/materials', 200, approved);
+  await call('PUT', '/workshop', 200, { ...approved, body: { settings: { accountingEnabled: true, accountingRegime: 'TT133', taxMethod: 'VAT_CREDIT' } } });
+  assert.equal((await call('GET', '/auth/me', 200, approved)).user.accountingEnabled, true);
+  const rules = await call('GET', '/tax-rules', 200, approved);
+  assert.ok(rules.length > 0);
+  await call('GET', '/invoices', 200, approved);
+  const resetCode = await otp('/auth/forgot-password', owner);
+  const newPassword = 'NewPassword-2026$';
+  await call('POST', '/auth/reset-password', 400, { body: { email: owner, code: inviteCode === resetCode ? wrong : inviteCode, newPassword } });
+  await call('POST', '/auth/reset-password', 200, { body: { email: owner, code: resetCode, newPassword } });
+  await call('POST', '/auth/reset-password', 400, { body: { email: owner, code: resetCode, newPassword } });
+  await call('GET', '/auth/me', 401, approved);
+  assert.equal((await login(owner, newPassword)).user.workshopId, workshop.id);
+  console.log('PASS SMTP and registration, approval/rejection, permissions and isolation, operations-only and add-on reactivation, member invitation, OTP reset.');
+}
+await main();

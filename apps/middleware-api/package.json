@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "node --watch src/server.js",
     "start": "node src/server.js",
+    "smtp:verify": "node src/verify-smtp.js",
     "test:workflows": "node test-workflows.js",
     "test:odoo-contract": "node test-odoo-contract.js",
     "seed:workflows": "node src/seed-workflows.js"

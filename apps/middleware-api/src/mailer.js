@@ -14,8 +14,22 @@ function smtpConfig() {
     secure,
     user,
     password,
-    from: process.env.PASSWORD_RESET_FROM?.trim() || user,
+    from: process.env.SMTP_FROM?.trim() || process.env.PASSWORD_RESET_FROM?.trim() || user,
   };
+}
+
+function createSmtpTransport(config) {
+  return nodemailer.createTransport({
+    host: config.host,
+    port: config.port,
+    secure: config.secure,
+    requireTLS: !config.secure,
+    auth: { user: config.user, pass: config.password },
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 15_000,
+    tls: { minVersion: 'TLSv1.2' },
+  });
 }
 
 export function smtpStatus() {
@@ -29,36 +43,30 @@ export function smtpStatus() {
   };
 }
 
-export async function sendResetCodeEmail({ to, code, expiresInMinutes = 10 }) {
+export async function verifySmtp() {
   const config = smtpConfig();
-  if (!config.user || !config.password) {
-    throw new Error('Chưa cấu hình SMTP_USER và SMTP_PASS trong apps/middleware-api/.env.');
+  if (!config.user || !config.password) return { ok: false, reason: 'SMTP_NOT_CONFIGURED' };
+
+  const transport = createSmtpTransport(config);
+  try {
+    await transport.verify();
+    return { ok: true };
+  } catch (error) {
+    const reason = /^[A-Z][A-Z0-9_]*$/.test(error.code || '') ? error.code : 'SMTP_VERIFY_FAILED';
+    return { ok: false, reason };
+  } finally {
+    transport.close();
   }
+}
 
-  const transport = nodemailer.createTransport({
-    host: config.host,
-    port: config.port,
-    secure: config.secure,
-    requireTLS: !config.secure,
-    auth: { user: config.user, pass: config.password },
-    connectionTimeout: 10_000,
-    greetingTimeout: 10_000,
-    socketTimeout: 15_000,
-    tls: { minVersion: 'TLSv1.2' },
-  });
-
-  const info = await transport.sendMail({
-    from: config.from,
+export async function sendCodeEmail({ to, code, expiresInMinutes, purpose }) {
+  const title = purpose === 'SIGNUP' ? 'Xác minh email đăng ký FinWorkshop' : 'Đặt lại mật khẩu FinWorkshop';
+  const result = await sendCustomEmail({
     to,
-    subject: 'Mã đặt lại mật khẩu FinTax',
-    text: `Mã đặt lại mật khẩu FinTax của bạn là: ${code}\n\nMã có hiệu lực trong ${expiresInMinutes} phút. Nếu bạn không yêu cầu đặt lại mật khẩu, hãy bỏ qua email này.`,
-    html: `<div style="font-family:Arial,sans-serif;line-height:1.6;color:#242424"><h2>Đặt lại mật khẩu FinTax</h2><p>Mã xác nhận của bạn:</p><p style="font-size:30px;font-weight:700;letter-spacing:8px;color:#b5121b">${code}</p><p>Mã có hiệu lực trong <strong>${expiresInMinutes} phút</strong>.</p><p>Nếu bạn không yêu cầu đặt lại mật khẩu, hãy bỏ qua email này.</p></div>`,
+    subject: title,
+    text: `Mã xác nhận của bạn là ${code}.\n\nMã có hiệu lực trong ${expiresInMinutes} phút. Nếu bạn không thực hiện yêu cầu này, hãy bỏ qua email.`,
   });
-
-  if (!info.accepted?.some((address) => address.toLowerCase() === to.toLowerCase())) {
-    throw new Error('Máy chủ SMTP không chấp nhận địa chỉ email nhận.');
-  }
-  return true;
+  if (!result.ok) throw new Error('SMTP did not accept the OTP email.');
 }
 
 export async function sendCustomEmail({ to, subject, text, html }) {
@@ -68,17 +76,7 @@ export async function sendCustomEmail({ to, subject, text, html }) {
   }
 
   try {
-    const transport = nodemailer.createTransport({
-      host: config.host,
-      port: config.port,
-      secure: config.secure,
-      requireTLS: !config.secure,
-      auth: { user: config.user, pass: config.password },
-      connectionTimeout: 10_000,
-      greetingTimeout: 10_000,
-      socketTimeout: 15_000,
-      tls: { minVersion: 'TLSv1.2' },
-    });
+    const transport = createSmtpTransport(config);
 
     const info = await transport.sendMail({
       from: config.from,

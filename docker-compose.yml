@@ -68,7 +68,10 @@ services:
       DB_USER: odoo
       DB_PASSWORD: odoo_local
       DB_NAME: finworkshop
-      JWT_SECRET: finworkshop-super-secret-jwt-key-change-in-production
+      NODE_ENV: ${NODE_ENV:-development}
+      JWT_SECRET: ${JWT_SECRET:-}
+      PLATFORM_ADMIN_EMAIL: ${PLATFORM_ADMIN_EMAIL:-}
+      PLATFORM_ADMIN_PASSWORD: ${PLATFORM_ADMIN_PASSWORD:-}
       DEMO_PASSWORD: FinTax@2026
       TAX_API_URL: http://mock-tax-api:4000
       WEB_ORIGIN: "*"
@@ -76,13 +79,15 @@ services:
       ODOO_DB: fintax_clean
       ODOO_USERNAME: admin
       ODOO_PASSWORD: admin
-      SEED_DEMO_DATA: "true"
+      SEED_DEMO_DATA: ${SEED_DEMO_DATA:-true}
       ODOO_SYNC_WORKER: "true"
       WORKSHOP_TIME_ZONE: Asia/Ho_Chi_Minh
       SMTP_HOST: ${SMTP_HOST:-smtp.gmail.com}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USER: ${SMTP_USER:-}
       SMTP_PASS: ${SMTP_PASS:-}
+      SMTP_SECURE: ${SMTP_SECURE:-}
+      SMTP_FROM: ${SMTP_FROM:-}
 
   web-client:
     build:

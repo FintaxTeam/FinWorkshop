@@ -161,18 +161,11 @@ await check('Dashboard TTL avoids audit writes; transaction invalidates cache', 
   await create('transactions', { date: businessDate(), description: `${tag} thu kiểm cache`, direction: 'INCOME', classification: 'BUSINESS_INCOME', accountId: account.id, amount: 100 });
   assert.equal((await call('GET', '/dashboard')).metrics.revenue, before.metrics.revenue + 100);
 });
-await check('Offline registration durable queue, approval stays pending sync, login blocked', async () => {
-  if (process.env.EXPECT_ODOO_OFFLINE !== 'true') return;
-  const legacy=await call('POST','/auth/login',{email:'owner@fintax.demo',password:process.env.DEMO_PASSWORD||'FinTax@2026'},'ANONYMOUS'); tokens.OWNER=legacy.token;
+await check('Unverified registration cannot create a workshop account or Odoo job', async () => {
   const email = `${tag.toLowerCase()}@fintax.invalid`, password = 'FinTaxTest@2026';
-  const registered = await call('POST', '/auth/register', { email, name: 'Kiểm thử đăng ký', password }, 'ANONYMOUS', 201);
-  assert.equal(registered.approvalStatus, 'PENDING_OWNER'); assert.equal(registered.odooSyncStatus, 'PENDING_SYNC');
-  await call('POST', '/auth/login', { email, password }, 'ANONYMOUS', 403);
-  const user = (await call('GET', '/users', null, 'OWNER')).find((item) => item.email === email); assert.equal(user.active, false);
-  const queue = await call('GET', '/integrations/odoo/queue', null, 'OWNER'); assert.ok(queue.some((item) => item.record_id === user.id && item.status === 'PENDING_RETRY'));
-  const approved = await call('PATCH', `/users/${user.id}/status`, { active: true }, 'OWNER'); assert.equal(approved.active, false); assert.equal(approved.approvalStatus, 'APPROVED');
-  await call('POST', '/auth/login', { email, password }, 'ANONYMOUS', 403);
-  await writeFile(new URL('./test-registration.json', import.meta.url), JSON.stringify({ id: user.id, email, password }));
+  await call('POST', '/auth/register', { email, name: 'Kiểm thử đăng ký', password }, 'ANONYMOUS', 400);
+  await call('POST', '/auth/login', { email, password }, 'ANONYMOUS', 401);
+  assert.ok(!(await call('GET', '/users', null, 'OWNER')).some((item) => item.email === email));
 });
 console.table(results.map(({ name, result }) => ({ name, result })));
 await writeFile(new URL('./test-results.json', import.meta.url), JSON.stringify({ tag, at: new Date().toISOString(), base, results }, null, 2));

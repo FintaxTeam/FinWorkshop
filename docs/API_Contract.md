@@ -13,13 +13,18 @@ Base URL mặc định: `http://localhost:3001/api`. Frontend chỉ gọi middle
 
 | Method | Path | Quyền | Mô tả |
 | --- | --- | --- | --- |
-| GET | `/health` | Công khai | Kiểm tra middleware và MySQL |
+| GET | `/health` | Công khai | Kiểm tra middleware và PostgreSQL |
 | POST | `/auth/login` | Công khai | Đăng nhập, trả JWT và user |
-| POST | `/auth/register` | Công khai | Tạo tài khoản FinTax trong Odoo; tài khoản mới chờ OWNER duyệt |
-| POST | `/auth/forgot-password` | Công khai | Gửi mã OTP 6 chữ số qua Gmail SMTP (nếu email tồn tại) |
+| POST | `/auth/register/email-code` | Công khai | Gửi mã OTP đến `email`. Với nhân viên, gửi kèm `inviteToken` |
+| POST | `/auth/register` | Công khai | Nhận `name`, `email`, `password`, `code` và `inviteToken` tùy chọn. Trả đường dẫn tiếp theo |
+| POST | `/auth/forgot-password` | Công khai | Gửi mã OTP 6 chữ số qua SMTP nếu email tồn tại |
 | POST | `/auth/reset-password` | Công khai | Đặt lại mật khẩu bằng mã OTP một lần, hết hạn sau 10 phút |
 | GET | `/auth/me` | Người dùng | Lấy user trong phiên hiện tại |
 | POST | `/auth/password` | Người dùng đã đăng nhập | Đổi mật khẩu phiên hiện tại |
+| GET/PUT | `/onboarding` | APPLICANT | Xem trạng thái, gửi hồ sơ mới hoặc gửi lại hồ sơ cần bổ sung |
+| GET | `/admin/applications` | ADMIN | Danh sách hồ sơ, ưu tiên hồ sơ chờ duyệt |
+| POST | `/admin/applications/:id/review` | ADMIN | Chọn `decision` là `APPROVED` hoặc `REJECTED`. Khi duyệt, gửi `accountingEnabled` và `accountingRegime`. Khi yêu cầu bổ sung, gửi `note` |
+| GET/PUT | `/workshop` | Người dùng / OWNER hoặc ADMIN | Xem thông tin doanh nghiệp. Sửa hồ sơ, loại hình và `settings.accountingEnabled` |
 | GET/POST | `/users` | OWNER | Danh sách/tạo người dùng |
 | PATCH | `/users/:id/status` | OWNER | Mở/khóa tài khoản |
 | GET/PUT | `/role-permissions` và `/role-permissions/:role` | OWNER | Xem và lưu quyền theo vai trò |
@@ -64,14 +69,17 @@ Odoo đồng bộ `customers`/`suppliers` vào `res.partner`, `products`/`materi
 
 Sau đồng bộ, báo giá, hóa đơn và thanh toán trên web có liên kết mở bản ghi Odoo. Worker tự xử lý tác vụ `PENDING`; OWNER có thể nạp lại hoặc thử lại từ **Cài đặt → Tích hợp Odoo**. Chứng từ đã ghi sổ/xác nhận trong Odoo không bị ghi đè tự động; cần xử lý trong hàng đợi khi có thay đổi nguồn.
 
-Tài khoản đăng ký FinTax được lưu trong model `fintax.user.account` của addon **FinTax Integration**. Mật khẩu được lưu dưới dạng bcrypt hash; mã khôi phục 6 chữ số được ràng buộc với email bằng HMAC-SHA-256, lưu dưới dạng hash, hết hạn sau 10 phút và chỉ dùng một lần. MySQL giữ hồ sơ/role để phục vụ phân quyền ứng dụng; tài khoản mới chờ OWNER duyệt.
+PostgreSQL lưu tài khoản và hồ sơ doanh nghiệp. Mật khẩu được lưu dưới dạng bcrypt hash, còn OTP được lưu dưới dạng HMAC-SHA-256 ràng buộc với email và mục đích sử dụng. OTP hết hạn sau 10 phút, giới hạn 5 lần xác minh và chỉ dùng một lần. Tài khoản được cấp quyền sau khi admin duyệt, rồi được đồng bộ nền sang `fintax.user.account` của addon **FinTax Integration**.
 
 Worker của middleware tự xử lý các tác vụ `PENDING` theo lô nền; lỗi kết nối chuyển sang `PENDING_RETRY`, không lặp yêu cầu liên tục. OWNER có thể thử lại từ màn hình Tích hợp hoặc gọi endpoint đồng bộ thủ công.
 
 ## Quyền mặc định
 
-- `OWNER`: toàn quyền nghiệp vụ và quản trị.
+- `ADMIN`: quản trị nền tảng, duyệt hồ sơ và chọn doanh nghiệp cần hỗ trợ.
+- `APPLICANT`: truy cập hồ sơ đăng ký và tài khoản cá nhân trước khi được cấp quyền.
+- `OWNER`: quản trị doanh nghiệp của mình và các phân hệ đang bật.
 - `ACCOUNTANT`: nhập thu chi, danh mục, báo giá nháp, hóa đơn, công nợ, import và đối soát; không quản trị người dùng, duyệt báo giá, cấu hình TaxRules hoặc khóa kỳ.
+- `WAREHOUSE`: theo dõi sản xuất và ghi nghiệp vụ kho theo quyền được cấp.
 - `WORKSHOP`: xem lệnh được giao, ghi luân chuyển vật tư/giờ công và cập nhật tiến độ; API giới hạn dữ liệu theo lệnh phân công.
 
 Quyền cần được kiểm tra tại API; ẩn menu trên frontend không thay thế phân quyền backend.

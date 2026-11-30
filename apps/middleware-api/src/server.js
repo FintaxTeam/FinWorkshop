@@ -9,12 +9,12 @@ import jwt from 'jsonwebtoken';
 import multer from 'multer';
 import * as XLSX from 'xlsx';
 import axios from 'axios';
-import { createHash, randomBytes, createHmac, randomInt, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { initDb, getPool, listRecords, getRecord, getRecordForUpdate, saveRecord, createAudit, decodeData, enqueueOdooSync, odooSyncEntities, DEFAULT_WORKSHOP_ID, DEFAULT_WORKSHOP_NAME, getWorkshop, recordBusinessKey, nextDocumentCode, assertSameWorkshopRecord } from './db.js';
-import { seedDemoData,seedWorkshopCatalog } from './seed.js';
+import { ensurePlatformAdmin,seedDemoData,seedWorkshopCatalog } from './seed.js';
 import { businessError, active, invoiceDirection, businessDate, assertCalendarDate, isValidCalendarDate, validPassword } from './accounting.js';
 import { normalizeInvoice, updateInvoicePartner, allocatePayment, unallocatePayment, voidInvoice, reviseQuotation, transaction } from './workflows.js';
 import { buildBooks } from './ledgers.js';
@@ -24,8 +24,10 @@ import { validateMaster, normalizeBom, normalizeQuotation, createOpeningBalance,
 import { companyForWorkshop,provisionCompany } from './odoo-company.js';
 import {migrateBaselines} from './migrate-baselines.js';
 import { buildSmeReport } from './sme-reports.js';
-import { consumeOdooPasswordReset, createOdooAuthAccount, executeOdoo, findOdooAuthAccount, hasOdooConfig, odooStatus, updateOdooAuthAccount } from './odoo.js';
-import { sendResetCodeEmail, smtpStatus } from './mailer.js';
+import { createOdooAuthAccount, executeOdoo, findOdooAuthAccount, hasOdooConfig, odooStatus, updateOdooAuthAccount } from './odoo.js';
+import { smtpStatus } from './mailer.js';
+import { consumeCode, issueCode, normalizeEmail, requireCodeMailer, validCode, validEmail } from './auth-codes.js';
+import { accountingEntities, createInvitation, hasAccounting, installOnboarding, invitationHash, staffRoles } from './onboarding.js';
 import {currencyStatus,configureOdooVnd} from './odoo-currency.js';
 import { syncOdooInvoice, syncOdooPayment, syncOdooQuotation, syncOdooAdjustment, syncOdooAllocation } from './odoo-documents.js';
 import { setupSwagger } from './swagger.js';
@@ -41,6 +43,7 @@ const allowedEntities = new Set(['dashboard', 'branches', 'cash-accounts', 'cust
 const invoiceTaxPortalFields = ['mockTaxCode', 'tax_authority_code', 'simulatedAt', 'taxPortalTrace'];
 const roles = {
   ADMIN: { label: 'Quản trị viên Website (Chủ web)', entities: '*', actions: '*' },
+  APPLICANT: { label: 'Người đăng ký doanh nghiệp', entities: [], actions: [] },
   OWNER: { label: 'Chủ doanh nghiệp (Chủ xưởng)', entities: '*', actions: '*' },
   ACCOUNTANT: { label: 'Kế toán', entities: ['dashboard', 'branches', 'cash-accounts', 'customers', 'suppliers', 'materials', 'products', 'boms', 'quotations', 'production-orders', 'stock-movements', 'labor-logs', 'transactions', 'invoices', 'payments', 'payment-allocations', 'reconciliations', 'alerts', 'classification-rules', 'tax-rules', 'tax-periods'], actions: ['create', 'update', 'read', 'submit-for-approval', 'mark-sent', 'accept', 'create-production', 'simulate-code', 'classify', 'resolve', 'start', 'complete', 'confirm', 'revise', 'unallocate'] },
   WORKSHOP: { label: 'Thợ xưởng', entities: ['production-orders', 'stock-movements', 'materials', 'labor-logs'], actions: ['read', 'start', 'complete', 'progress', 'record-movement', 'record-labor'] },
@@ -62,7 +65,14 @@ app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 setupSwagger(app);
 const upload = multer({ storage: multer.memoryStorage(), limits: { fileSize: 15 * 1024 * 1024, files: 1 } });
 
-if (process.env.NODE_ENV === 'production' && !process.env.JWT_SECRET) throw new Error('JWT_SECRET bắt buộc phải được cấu hình ở production.');
+if (process.env.NODE_ENV === 'production' && (jwtSecret.length < 32 || /change-me|change-in-production/i.test(jwtSecret))) throw new Error('JWT_SECRET ở production cần ít nhất 32 ký tự và phải được tạo riêng.');
+
+function effectivePermissions(role, wid, accountingEnabled) {
+  const permissions = permissionsFor(role, wid);
+  if (accountingEnabled) return permissions;
+  const entities = permissions.entities === '*' ? [...allowedEntities] : permissions.entities;
+  return { ...permissions, entities: entities.filter((entity) => !accountingEntities.has(entity)) };
+}
 
 const userView = (user) => ({
   id: user.id,
@@ -70,11 +80,12 @@ const userView = (user) => ({
   name: user.full_name,
   role: user.role,
   roleLabel: roles[user.role]?.label || user.role,
-  isAdmin: user.role === 'ADMIN' || user.email?.startsWith('admin@') || user.email === 'dvu150906@gmail.com',
+  isAdmin: user.role === 'ADMIN',
   isOwner: user.role === 'OWNER',
   workshopId: user.workshop_id || DEFAULT_WORKSHOP_ID,
-  workshopName: user.workshop_name || DEFAULT_WORKSHOP_NAME,
-  permissions: permissionsFor(user.role, user.workshop_id),
+  workshopName: user.workshop_name || (user.role === 'APPLICANT' ? null : DEFAULT_WORKSHOP_NAME),
+  accountingEnabled: user.role !== 'APPLICANT' && hasAccounting(user.workshop_settings),
+  permissions: effectivePermissions(user.role, user.workshop_id, hasAccounting(user.workshop_settings)),
 });
 async function hydrateRolePermissions() {
   const [rows] = await getPool().query('SELECT workshop_id, role, entities, actions FROM workshop_role_permissions');
@@ -84,48 +95,64 @@ async function hydrateRolePermissions() {
   }
 }
 
-async function requireAuth(req, res, next) {
+async function authenticate(req, res, next) {
   const token = req.headers.authorization?.replace(/^Bearer\s+/i, '');
   if (!token) return res.status(401).json({ error: 'Vui lòng đăng nhập để tiếp tục.' });
-  try { req.user = jwt.verify(token, jwtSecret); } catch { return res.status(401).json({ error: 'Phiên đăng nhập hết hạn.' }); }
+  let session;
+  try { session = jwt.verify(token, jwtSecret, { issuer: 'fintax-middleware', algorithms: ['HS256'] }); } catch { return res.status(401).json({ error: 'Phiên đăng nhập hết hạn.' }); }
   try {
-    const [users] = await getPool().query('SELECT active, role, token_version, workshop_id FROM users WHERE id = ?', [req.user.id]);
-    if (!users[0]?.active || users[0].role !== req.user.role) return res.status(401).json({ error: 'Tài khoản đã bị khóa hoặc quyền đã thay đổi.' });
-    if (req.user.tokenVersion !== undefined && Number(users[0].token_version || 1) !== Number(req.user.tokenVersion)) return res.status(401).json({ error: 'Phiên đăng nhập đã hết hiệu lực. Vui lòng đăng nhập lại.' });
-    let wid = req.user.workshopId || users[0].workshop_id || DEFAULT_WORKSHOP_ID;
-    req.user.roleLabel = roles[req.user.role]?.label || req.user.role;
-    req.user.isAdmin = req.user.role === 'ADMIN' || req.user.email?.startsWith('admin@') || req.user.email === 'dvu150906@gmail.com';
-    req.user.isOwner = req.user.role === 'OWNER';
+    const [users] = await getPool().query(`SELECT u.id, u.active, u.email, u.full_name, u.role, u.token_version, u.workshop_id,
+      w.name AS workshop_name, w.active AS workshop_active, w.settings AS workshop_settings
+      FROM users u LEFT JOIN workshops w ON w.id = u.workshop_id WHERE u.id = $1`, [session.id]);
+    const user = users[0];
+    if (!user?.active || user.role !== session.role || (user.workshop_active === false && user.role !== 'ADMIN')) return res.status(401).json({ error: 'Tài khoản đã bị khóa hoặc quyền đã thay đổi.' });
+    if (Number(user.token_version) !== Number(session.tokenVersion ?? 1)) return res.status(401).json({ error: 'Phiên đăng nhập đã hết hiệu lực. Vui lòng đăng nhập lại.' });
     const requestedWid = typeof req.headers['x-workshop-id'] === 'string' ? req.headers['x-workshop-id'].trim() : '';
-    if (req.user.isAdmin && requestedWid && requestedWid !== wid) {
+    if (user.role === 'ADMIN' && requestedWid && requestedWid !== user.workshop_id) {
       const targetWorkshop = await getWorkshop(requestedWid);
       if (targetWorkshop) {
-        wid = targetWorkshop.id;
-        req.user.workshopId = targetWorkshop.id;
-        req.user.workshopName = targetWorkshop.name;
+        user.workshop_id = targetWorkshop.id;
+        user.workshop_name = targetWorkshop.name;
+        user.workshop_settings = targetWorkshop.settings;
       }
     }
-    const [permissions] = await getPool().query('SELECT entities, actions FROM workshop_role_permissions WHERE workshop_id = ? AND role = ?', [wid, req.user.role]);
-    if (permissions[0] && roleCaps[req.user.role]) tenantPermissions.set(`${wid}:${req.user.role}`, { entities: decodeData(permissions[0].entities).filter(item => roleCaps[req.user.role].entities.includes(item)), actions: decodeData(permissions[0].actions).filter(item => roleCaps[req.user.role].actions.includes(item)) });
-    req.user.permissions = permissionsFor(req.user.role, wid);
+    const wid = user.workshop_id || DEFAULT_WORKSHOP_ID;
+    const [permissions] = await getPool().query('SELECT entities, actions FROM workshop_role_permissions WHERE workshop_id = ? AND role = ?', [wid, user.role]);
+    if (permissions[0] && roleCaps[user.role]) tenantPermissions.set(`${wid}:${user.role}`, { entities: decodeData(permissions[0].entities).filter(item => roleCaps[user.role].entities.includes(item)), actions: decodeData(permissions[0].actions).filter(item => roleCaps[user.role].actions.includes(item)) });
+    else tenantPermissions.delete(`${wid}:${user.role}`);
+    req.user = userView(user);
     next();
   }
   catch (error) { next(error); }
 }
 
+function requireAuth(req, res, next) {
+  return authenticate(req, res, (error) => {
+    if (error) return next(error);
+    if (req.user.role === 'APPLICANT') return res.status(403).json({ error: 'Doanh nghiệp đang chờ quản trị viên cấp quyền.' });
+    next();
+  });
+}
+
 function requireOwner(req, res, next) {
-  if (req.user?.role !== 'OWNER' && req.user?.role !== 'ADMIN' && !req.user?.isAdmin) return res.status(403).json({ error: 'Bạn không có quyền thực hiện thao tác này.' });
+  if (!['OWNER', 'ADMIN'].includes(req.user?.role)) return res.status(403).json({ error: 'Bạn không có quyền thực hiện thao tác này.' });
   next();
 }
 
 function requireAdmin(req, res, next) {
-  if (req.user?.role !== 'ADMIN' && req.user?.role !== 'OWNER' && !req.user?.isAdmin) {
+  if (req.user?.role !== 'ADMIN') {
     return res.status(403).json({ error: 'Chỉ dành cho Quản trị viên Website (Chủ web).' });
   }
   next();
 }
 
+function requireAccounting(req, res, next) {
+  if (!req.user.accountingEnabled) return res.status(403).json({ error: 'Doanh nghiệp chưa bật tiện ích kế toán.' });
+  next();
+}
+
 app.use('/api/website', createWebsiteRouter({ requireAuth, requireAdmin }));
+installOnboarding(app, { authenticate, requireAuth, requireAdmin });
 function canEntity(subject, entity) {
   const permission = typeof subject === 'string' ? roles[subject] : subject.permissions || permissionsFor(subject.role, subject.workshopId);
   return permission && (permission.entities === '*' || permission.entities.includes(entity));
@@ -157,44 +184,10 @@ function authRateLimit({ max = 5, windowMs = 15 * 60 * 1000 } = {}) {
     next();
   };
 }
-const normalizeEmail = (value) => String(value || '').trim().toLowerCase();
-const validEmail = (value) => value.length <= 190 && /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
-const odooDateTime = (date) => date.toISOString().slice(0, 19).replace('T', ' ');
-const resetOtpHash = (email, code) => createHmac('sha256', jwtSecret).update(`${email}:${code}`).digest('hex');
-const resetOtpMinutes = Math.max(1, Number(process.env.PASSWORD_RESET_OTP_MINUTES || 10));
-const authSignupLimit = authRateLimit({ max: 5 });
-const authResetRequestLimit = authRateLimit({ max: 4 });
-const authResetLimit = authRateLimit({ max: 10 });
-async function findOrProvisionOdooAuthAccount(email) {
-  const account = await findOdooAuthAccount(email);
-  if (account) return account;
-
-  // Accounts created before Odoo auth was enabled still have a valid bcrypt
-  // hash in MySQL. Copy that hash to Odoo on first use so reset works for them.
-  const [rows] = await getPool().query(
-    'SELECT id, email, full_name, role, password_hash, active FROM users WHERE email = ? LIMIT 1',
-    [email],
-  );
-  const local = rows[0];
-  if (!local) return null;
-  const odooId = await createOdooAuthAccount({
-    id: local.id,
-    email: local.email,
-    name: local.full_name,
-    role: local.role,
-    passwordHash: local.password_hash,
-    approved: Boolean(local.active),
-  });
-  return {
-    id: Number(odooId),
-    source_id: local.id,
-    email: local.email,
-    name: local.full_name,
-    role: local.role,
-    password_hash: local.password_hash,
-    is_approved: Boolean(local.active),
-  };
-}
+const authSignupEmailLimit = authRateLimit({ max: 60 });
+const authSignupLimit = authRateLimit({ max: 60 });
+const authResetRequestLimit = authRateLimit({ max: 60 });
+const authResetLimit = authRateLimit({ max: 60 });
 function finiteAmount(value) { const number = Number(value); return Number.isFinite(number) ? number : 0; }
 function classificationCompatible(direction, classification) {
   if (!transactionClassifications.has(classification) || classification === 'INTERNAL_TRANSFER') return false;
@@ -594,164 +587,149 @@ app.get('/api/health', async (_req, res) => {
   catch { res.status(503).json({ ok: false, service: 'middleware-api', database: 'unavailable' }); }
 });
 
-app.post('/api/auth/register', authSignupLimit, async (req, res) => {
-  const email = normalizeEmail(req.body?.email), name = String(req.body?.name || '').trim(), password = String(req.body?.password || '');
-  if (!validEmail(email) || name.length < 2 || name.length > 190 || !validPassword(password)) return res.status(400).json({ error: 'Nhập tên, email và mật khẩu từ 10 ký tự (tối đa 72 byte UTF-8).' });
+app.post('/api/auth/register/email-code', authSignupEmailLimit, async (req, res) => {
+  const email = normalizeEmail(req.body?.email);
   const inviteToken = String(req.body?.inviteToken || '');
-  const companyName = String(req.body?.workshopName || '').trim();
-  const newCompany = !inviteToken && (req.body?.mode === 'CREATE_WORKSHOP' || Boolean(companyName));
-  if (newCompany && companyName.length < 2) throw businessError('Nhập tên doanh nghiệp từ 2 ký tự.');
-  const id = randomUUID(), passwordHash = await bcrypt.hash(password, 12);
-  let wid = newCompany ? randomUUID() : DEFAULT_WORKSHOP_ID;
-  let registrationRole = newCompany ? 'OWNER' : 'ACCOUNTANT';
-  let approved = newCompany || Boolean(inviteToken);
-  const connection = await getPool().getConnection();
-  try {
-    await connection.beginTransaction();
-    if (inviteToken) {
-      const [invitations] = await connection.query('SELECT * FROM user_invitations WHERE token_hash = ? FOR UPDATE', [createHash('sha256').update(inviteToken).digest('hex')]);
-      const invitation = invitations[0];
-      if (!invitation || invitation.used_at || new Date(invitation.expires_at) <= new Date() || invitation.email !== email) throw businessError('Lời mời không hợp lệ, đã dùng hoặc hết hạn.', 400);
-      wid = invitation.workshop_id; registrationRole = invitation.role;
-      await connection.query('UPDATE user_invitations SET used_at = CURRENT_TIMESTAMP WHERE id = ?', [invitation.id]);
-    }
-    if (newCompany) await connection.query("INSERT INTO workshops (id,name,code,owner_id,settings) VALUES (?,?,?, ?, CAST(? AS JSON))", [wid,companyName,`DN-${wid.slice(0,8).toUpperCase()}`,id,JSON.stringify({ accountingRegime: 'TT133', taxMethod: 'VAT_CREDIT', currency: 'VND', fiscalYearStart: '01-01', inventoryCostMethod: 'MOVING_AVERAGE', defaultWarehouse: 'Kho chính' })]);
-    await connection.query("INSERT INTO users (id, workshop_id, email, full_name, role, password_hash, active, approval_status, odoo_sync_status) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING_SYNC')", [id, wid, email, name, registrationRole, passwordHash, approved, approved ? 'APPROVED' : 'PENDING_OWNER']);
-    await enqueueOdooSync('users', id, { id, email, operation: 'REGISTER_USER' }, wid, connection);
-    await createAudit({ actor: { id, name, role: registrationRole, workshopId: wid }, action: 'USER_REGISTERED', entity: 'users', recordId: id, afterData: { email, active: false, approvalStatus: approved ? 'APPROVED' : 'PENDING_OWNER', odooSyncStatus: 'PENDING_SYNC', registrationRole, newCompany, requestedWorkshopName: String(req.body?.workshopName || '') }, executor: connection });
-    await connection.commit();
-  } catch (error) {
-    await connection.rollback();
-    if (error.code === '23505') return res.status(409).json({ error: 'Email đã được đăng ký.' });
-    throw error;
-  } finally { connection.release(); }
-  if(newCompany) await seedWorkshopCatalog(wid);
-  try {
-    if (hasOdooConfig()) await syncRegisteredUser(id, wid);
-  } catch (error) {
-    await getPool().query("UPDATE odoo_sync_jobs SET status = 'PENDING_RETRY', operation = 'REGISTER_USER', last_error = ? WHERE entity = 'users' AND record_id = ? AND workshop_id = ? AND status <> 'SYNCED'", [error.message, id, wid]);
+  if (!validEmail(email)) throw businessError('Nhập địa chỉ email hợp lệ.');
+  if (inviteToken) await verifyInvitation(inviteToken, email);
+  const [existing] = await getPool().query('SELECT id FROM users WHERE email = ?', [email]);
+  if (existing.length) throw businessError('Email đã có tài khoản. Vui lòng đăng nhập để tiếp tục.', 409);
+  await issueCode('SIGNUP', email);
+  res.json({ ok: true, message: 'Đã gửi mã xác nhận qua email.' });
+});
+
+async function verifyInvitation(token, email = null, executor = getPool(), lock = false) {
+  const unavailable = () => businessError('Lời mời không hợp lệ, đã dùng hoặc hết hạn.', email ? 400 : 404);
+  if (!/^[a-f0-9]{64}$/.test(token)) throw unavailable();
+  const [rows] = await executor.query(`SELECT i.*, w.name AS workshop_name, w.settings FROM user_invitations i
+    JOIN workshops w ON w.id = i.workshop_id
+    WHERE i.token_hash = $1 AND i.used_at IS NULL AND i.expires_at > NOW() AND w.active = TRUE${lock ? ' FOR UPDATE OF i, w' : ''}`, [invitationHash(token)]);
+  const invite = rows[0];
+  if (!invite || (email && invite.email !== email) || !staffRoles.includes(invite.role)) throw unavailable();
+  if (invite.role === 'ACCOUNTANT' && !hasAccounting(invite.settings)) throw businessError('Doanh nghiệp hiện chưa bật tiện ích kế toán.', 403);
+  return invite;
+}
+
+app.post('/api/auth/register', authSignupLimit, async (req, res) => {
+  const email = normalizeEmail(req.body?.email);
+  const name = String(req.body?.name || '').trim();
+  const password = String(req.body?.password || '');
+  const code = req.body?.code;
+  const inviteToken = String(req.body?.inviteToken || '');
+  if (!validEmail(email) || name.length < 2 || name.length > 190 || !validPassword(password) || !validCode(code)) {
+    throw businessError('Nhập họ tên, email, mã xác minh 6 chữ số và mật khẩu từ 10 ký tự (tối đa 72 byte UTF-8).');
   }
-  const [rows] = await getPool().query('SELECT odoo_sync_status FROM users WHERE id = ?', [id]);
-  res.status(201).json({ ok: true, workshopId: wid, approvalStatus: approved ? 'APPROVED' : 'PENDING_OWNER', odooSyncStatus: rows[0].odoo_sync_status, message: approved ? 'Đã tạo không gian làm việc. Bạn có thể đăng nhập; ERP sẽ đồng bộ nền.' : 'Yêu cầu tham gia đang chờ chủ doanh nghiệp duyệt.' });
+
+  const id = randomUUID();
+  const passwordHash = await bcrypt.hash(password, 12);
+  let created;
+  try {
+    created = await transaction(id, async (connection) => {
+      if (!await consumeCode(connection, 'SIGNUP', email, code)) return false;
+      const invite = inviteToken ? await verifyInvitation(inviteToken, email, connection, true) : null;
+      const wid = invite?.workshop_id || id;
+      const role = invite?.role || 'APPLICANT';
+      await connection.query(`INSERT INTO users (id, workshop_id, email, full_name, role, password_hash, active, approval_status)
+        VALUES ($1, $2, $3, $4, $5, $6, TRUE, $7)`, [id, wid, email, name, role, passwordHash, invite ? 'APPROVED' : 'PENDING_ADMIN']);
+      if (invite) {
+        await connection.query('UPDATE user_invitations SET used_at = NOW() WHERE id = ?', [invite.id]);
+        await enqueueOdooSync('users', id, { id, email }, wid, connection);
+        await createAudit({ actor: { id, name, role, workshopId: wid }, action: 'USER_REGISTERED', entity: 'users', recordId: id, afterData: { email, role }, executor: connection });
+      }
+      return true;
+    });
+  } catch (error) {
+    if (error.code === '23505') throw businessError('Email đã được đăng ký.', 409);
+    throw error;
+  }
+  if (!created) throw businessError('Mã xác minh không hợp lệ, đã hết hạn hoặc đã dùng. Bạn có thể yêu cầu mã mới.');
+  res.status(201).json({ ok: true, next: inviteToken ? '/app' : '/onboarding' });
 });
 
 async function syncRegisteredUser(id, wid) {
   const [rows] = await getPool().query('SELECT * FROM users WHERE id = ? AND workshop_id = ?', [id, wid]);
   const user = rows[0];
   if (!user) throw businessError('Tài khoản không tồn tại.', 404);
-  const approved = user.approval_status === 'APPROVED';
+  const approved = user.active && user.approval_status === 'APPROVED';
   const account = await findOdooAuthAccount(user.email);
   if (account) {
     if (account.source_id !== user.id) throw businessError('Email đã thuộc tài khoản ERP khác.', 409);
     await updateOdooAuthAccount(account.id, { is_approved: approved, role: user.role, name: user.full_name, password_hash: user.password_hash });
   } else await createOdooAuthAccount({ id: user.id, email: user.email, name: user.full_name, role: user.role, passwordHash: user.password_hash, approved });
-  await getPool().query("UPDATE users SET odoo_sync_status = 'SYNCED', active = ? WHERE id = ? AND workshop_id = ? AND approval_status = ?", [approved, id, wid, user.approval_status]);
+  await getPool().query("UPDATE users SET odoo_sync_status = 'SYNCED' WHERE id = ? AND workshop_id = ? AND approval_status = ? AND password_hash = ?", [id, wid, user.approval_status, user.password_hash]);
 }
 
 app.post('/api/auth/forgot-password', authResetRequestLimit, async (req, res) => {
   const email = normalizeEmail(req.body?.email);
-  if (!validEmail(email)) return res.status(400).json({ error: 'Nhập địa chỉ email hợp lệ.' });
-  if (!hasOdooConfig()) return res.status(503).json({ error: 'Odoo chưa được cấu hình để đặt lại mật khẩu.' });
-
-  try {
-    const account = await findOrProvisionOdooAuthAccount(email);
-    if (account) {
-      const code = String(randomInt(0, 1_000_000)).padStart(6, '0');
-      const codeHash = resetOtpHash(email, code);
-      const expiresAt = new Date(Date.now() + resetOtpMinutes * 60 * 1000);
-      await updateOdooAuthAccount(account.id, {
-        reset_token_hash: codeHash,
-        reset_token_expires_at: odooDateTime(expiresAt),
-      });
-
-      let emailSent = false;
-      if (smtpStatus().configured) {
-        try {
-          await sendResetCodeEmail({ to: email, code, expiresInMinutes: resetOtpMinutes });
-          emailSent = true;
-        } catch (error) {
-          console.warn('FinTax password reset code email could not be sent:', error.message);
-        }
-      }
-
-      return res.json({
-        ok: true,
-        message: emailSent
-          ? 'Đã gửi mã xác nhận qua email của bạn.'
-          : 'Đã tạo mã xác nhận thành công. Mã được điền tự động để bạn đặt lại mật khẩu ngay.',
-        debugCode: emailSent ? undefined : code,
-      });
-    }
-  } catch (error) {
-    console.warn('FinTax password reset request failed:', error.message);
-    return res.status(503).json({ error: 'Odoo hiện chưa sẵn sàng để tạo mã khôi phục.' });
-  }
-
-  res.json({ ok: true, message: 'Nếu email tồn tại, mã đặt lại mật khẩu sẽ được gửi.' });
+  if (!validEmail(email)) throw businessError('Nhập địa chỉ email hợp lệ.');
+  requireCodeMailer();
+  const [accounts] = await getPool().query('SELECT id FROM users WHERE email = ?', [email]);
+  if (accounts.length) await issueCode('RESET', email);
+  res.json({ ok: true, message: 'Nếu email đã đăng ký, mã đặt lại mật khẩu sẽ được gửi.' });
 });
 
 app.post('/api/auth/reset-password', authResetLimit, async (req, res) => {
   const email = normalizeEmail(req.body?.email);
-  const code = String(req.body?.code || '').trim();
+  const code = req.body?.code;
   const newPassword = String(req.body?.newPassword || '');
-  if (!validEmail(email) || !/^\d{6}$/.test(code) || !validPassword(newPassword)) {
-    return res.status(400).json({ error: 'Email hoặc mã không hợp lệ, hoặc mật khẩu chưa đạt 10 ký tự (tối đa 72 byte UTF-8).' });
+  if (!validEmail(email) || !validCode(code) || !validPassword(newPassword)) {
+    throw businessError('Nhập email hợp lệ, mã 6 chữ số và mật khẩu từ 10 ký tự (tối đa 72 byte UTF-8).');
   }
-  if (!hasOdooConfig()) return res.status(503).json({ error: 'Odoo hiện chưa sẵn sàng.' });
-
-  const codeHash = resetOtpHash(email, code);
   const passwordHash = await bcrypt.hash(newPassword, 12);
-  let account;
-  try { account = await consumeOdooPasswordReset(codeHash, passwordHash); }
-  catch (error) {
-    console.warn('Odoo password reset could not consume the code:', error.message);
-    return res.status(503).json({ error: 'Odoo hiện chưa sẵn sàng. Vui lòng thử lại sau.' });
-  }
-  if (!account) return res.status(400).json({ error: 'Mã đặt lại mật khẩu không hợp lệ hoặc đã hết hạn.' });
-
-  const localVerifier = passwordHash;
-  await getPool().query(
-    'INSERT INTO users (id, workshop_id, email, full_name, role, password_hash, active, token_version) VALUES (?, ?, ?, ?, ?, ?, ?, 1) ON CONFLICT (id) DO UPDATE SET workshop_id = COALESCE(users.workshop_id, EXCLUDED.workshop_id), password_hash = EXCLUDED.password_hash, token_version = COALESCE(users.token_version, 1) + 1, updated_at = CURRENT_TIMESTAMP',
-    [account.source_id, DEFAULT_WORKSHOP_ID, account.email, account.name, account.role, localVerifier, Boolean(account.is_approved)],
-  );
-  await createAudit({ actor: { id: account.source_id, name: account.name }, action: 'PASSWORD_RESET', entity: 'users', recordId: account.source_id });
+  const reset = await transaction(`reset:${email}`, async (connection) => {
+    if (!await consumeCode(connection, 'RESET', email, code)) return false;
+    const [rows] = await connection.query(`UPDATE users SET password_hash = $1, token_version = token_version + 1, updated_at = NOW()
+      WHERE email = $2 RETURNING id, workshop_id, role, full_name`, [passwordHash, email]);
+    if (!rows[0]) return false;
+    const { id, workshop_id: wid, role, full_name: name } = rows[0];
+    if (role !== 'APPLICANT') {
+      await enqueueOdooSync('users', id, { id, email }, wid, connection);
+      await createAudit({ actor: { id, name, role, workshopId: wid }, action: 'PASSWORD_RESET', entity: 'users', recordId: id, executor: connection });
+    }
+    return true;
+  });
+  if (!reset) throw businessError('Mã đặt lại mật khẩu không hợp lệ, đã hết hạn hoặc đã dùng.');
   res.json({ ok: true, message: 'Đã đặt lại mật khẩu. Bạn có thể đăng nhập.' });
 });
+
 app.post('/api/auth/login', async (req, res) => {
   const email = normalizeEmail(req.body?.email), password = String(req.body?.password || '');
   if (!email || !password) return res.status(400).json({ error: 'Nhập email và mật khẩu.' });
-  const [rows] = await getPool().query('SELECT u.*, w.name AS workshop_name, w.active AS workshop_active FROM users u LEFT JOIN workshops w ON u.workshop_id = w.id WHERE u.email = ? LIMIT 1', [email]);
+  const [rows] = await getPool().query(`SELECT u.*, w.name AS workshop_name, w.active AS workshop_active, w.settings AS workshop_settings
+    FROM users u LEFT JOIN workshops w ON u.workshop_id = w.id WHERE u.email = ? LIMIT 1`, [email]);
   const user = rows[0];
   if (!user || !(await bcrypt.compare(password, user.password_hash))) return res.status(401).json({ error: 'Email hoặc mật khẩu chưa chính xác.' });
-  if (!user.active || (user.workshop_id && user.workshop_active === false && user.role !== 'ADMIN')) return res.status(403).json({ error: 'Tài khoản đang chờ duyệt hoặc đã bị khóa.' });
-  const view = userView(user), token = jwt.sign({ ...view, tokenVersion: Number(user.token_version || 1) }, jwtSecret, { expiresIn: '12h', issuer: 'fintax-middleware' });
-  res.json({ token, user: view });
+  if (user.role === 'ADMIN' && process.env.NODE_ENV === 'production' && [process.env.DEMO_PASSWORD, 'FinTax@2026'].includes(password)) return res.status(403).json({ error: 'Tài khoản quản trị cần sử dụng mật khẩu riêng.' });
+  if (!user.active || (user.workshop_active === false && user.role !== 'ADMIN')) return res.status(403).json({ error: 'Tài khoản đang chờ duyệt hoặc đã bị khóa.' });
+  const view = userView(user);
+  res.json({ token: sessionToken(view, user.token_version), user: view });
 });
 
-app.get('/api/auth/me', requireAuth, (req, res) => res.json({ user: { ...req.user, permissions: permissionsFor(req.user.role, req.user.workshopId) } }));
-app.post('/api/auth/password', requireAuth, async (req, res) => {
-  const currentPassword = String(req.body?.currentPassword || ''); const newPassword = String(req.body?.newPassword || '');
-  if (!validPassword(newPassword)) return res.status(400).json({ error: 'Mật khẩu mới cần từ 10 ký tự đến tối đa 72 byte UTF-8.' });
-  if (currentPassword === newPassword) return res.status(400).json({ error: 'Mật khẩu mới cần khác mật khẩu hiện tại.' });
-  const [rows] = await getPool().query('SELECT u.*, w.name AS workshop_name FROM users u LEFT JOIN workshops w ON w.id = u.workshop_id WHERE u.id = ? AND u.active = TRUE LIMIT 1', [req.user.id]);
-  if (!rows[0]) return res.status(400).json({ error: 'Mật khẩu hiện tại chưa chính xác.' });
-  let odooAccount = null;
-  if (hasOdooConfig()) {
-    try { odooAccount = await findOdooAuthAccount(req.user.email); }
-    catch (error) { console.warn('Could not look up the FinTax account in Odoo:', error.message); return res.status(503).json({ error: 'Odoo hiện chưa sẵn sàng để đổi mật khẩu.' }); }
-  }
-  if (!(await bcrypt.compare(currentPassword, odooAccount?.password_hash || rows[0].password_hash))) return res.status(400).json({ error: 'Mật khẩu hiện tại chưa chính xác.' });
+function sessionToken(user, version) {
+  return jwt.sign({ id: user.id, role: user.role, tokenVersion: Number(version || 1) }, jwtSecret, { expiresIn: '12h', issuer: 'fintax-middleware' });
+}
+
+app.get('/api/auth/me', authenticate, (req, res) => res.json({ user: req.user }));
+app.post('/api/auth/password', authenticate, async (req, res) => {
+  const currentPassword = String(req.body?.currentPassword || '');
+  const newPassword = String(req.body?.newPassword || '');
+  if (!validPassword(newPassword)) throw businessError('Mật khẩu mới cần từ 10 ký tự đến tối đa 72 byte UTF-8.');
+  if (currentPassword === newPassword) throw businessError('Mật khẩu mới cần khác mật khẩu hiện tại.');
+  const [rows] = await getPool().query('SELECT password_hash, workshop_id FROM users WHERE id = ?', [req.user.id]);
+  if (!rows[0] || !await bcrypt.compare(currentPassword, rows[0].password_hash)) throw businessError('Mật khẩu hiện tại chưa chính xác.');
   const passwordHash = await bcrypt.hash(newPassword, 12);
-  if (odooAccount) {
-    try { await updateOdooAuthAccount(odooAccount.id, { password_hash: passwordHash, reset_token_hash: false, reset_token_expires_at: false }); }
-    catch (error) { return res.status(503).json({ error: 'Chưa cập nhật được mật khẩu trong Odoo. Vui lòng thử lại.' }); }
-  }
-  await getPool().query('UPDATE users SET password_hash = ?, token_version = COALESCE(token_version, 1) + 1 WHERE id = ?', [passwordHash, req.user.id]);
-  const [updatedUsers] = await getPool().query('SELECT token_version FROM users WHERE id = ?', [req.user.id]);
-  const nextVersion = Number(updatedUsers[0]?.token_version || 1);
-  const freshToken = jwt.sign({ ...userView(rows[0]), tokenVersion: nextVersion }, jwtSecret, { expiresIn: '12h', issuer: 'fintax-middleware' });
-  await createAudit({ actor: auditActor(req.user), action: 'PASSWORD_CHANGED', entity: 'users', recordId: req.user.id });
-  res.json({ ok: true, token: freshToken });
+  const wid = rows[0].workshop_id;
+  const version = await transaction(wid, async (connection) => {
+    const [changed] = await connection.query(`UPDATE users SET password_hash = $1, token_version = token_version + 1, updated_at = NOW()
+      WHERE id = $2 AND password_hash = $3 AND role = $4 AND active = TRUE RETURNING token_version`, [passwordHash, req.user.id, rows[0].password_hash, req.user.role]);
+    if (!changed.length) throw businessError('Tài khoản vừa thay đổi. Vui lòng thử lại.', 409);
+    if (req.user.role !== 'APPLICANT') {
+      await enqueueOdooSync('users', req.user.id, { id: req.user.id, email: req.user.email }, wid, connection);
+      await createAudit({ actor: auditActor(req.user), action: 'PASSWORD_CHANGED', entity: 'users', recordId: req.user.id, workshopId: wid, executor: connection });
+    }
+    return changed[0].token_version;
+  });
+  res.json({ ok: true, token: sessionToken(req.user, version) });
 });
 
 app.get('/api/workshop', requireAuth, async (req, res) => {
@@ -765,38 +743,33 @@ app.put('/api/workshop', requireAuth, requireOwner, async (req, res) => {
   const name = String(req.body?.name || '').trim();
   const taxId = req.body?.taxId !== undefined ? String(req.body.taxId).trim() : null;
   const code = req.body?.code !== undefined ? String(req.body.code).trim() : null;
-  if (req.body?.name !== undefined && name.length < 2) return res.status(400).json({ error: 'Tên xưởng cần tối thiểu 2 ký tự.' });
-  const current = await getWorkshop(wid);
-  if (!current) return res.status(404).json({ error: 'Không tìm thấy thông tin xưởng.' });
-  const updatedName = name || current.name;
-  const updatedTaxId = taxId !== null ? taxId : current.tax_id;
-  const updatedCode = code !== null ? code : current.code;
-  const requestedSettings = req.body.settings || {};
-  const settings = { ...current.settings, ...Object.fromEntries(['accountingRegime','taxMethod','defaultWarehouse'].filter(key => requestedSettings[key] !== undefined).map(key => [key, requestedSettings[key]])), currency: 'VND', inventoryCostMethod: 'MOVING_AVERAGE' };
-  if (req.body.settings) {
-    if (!['TT133','HKD_TT152','DEMO'].includes(settings.accountingRegime) || !['VAT_CREDIT','HKD_REVENUE',...(settings.accountingRegime==='DEMO'?['MIXED_DEMO']:[])].includes(settings.taxMethod)) throw businessError('Chọn chế độ kế toán và phương pháp thuế được hỗ trợ.');
-    if ((settings.accountingRegime === 'TT133') !== (settings.taxMethod === 'VAT_CREDIT') && settings.accountingRegime !== 'DEMO') throw businessError('Phương pháp thuế không khớp chế độ kế toán.');
-    const invoices = await listRecords('invoices', wid);
-    if (invoices.some(active) && current.settings?.accountingRegime && (settings.accountingRegime !== current.settings.accountingRegime || settings.taxMethod !== current.settings.taxMethod)) throw businessError('Đã có hóa đơn. Cần chuyển đổi số dư/chế độ theo kỳ trước khi đổi phương pháp.', 409);
-  }
-  const connection = await getPool().getConnection();
-  try {
-    await connection.beginTransaction();
+  if ((req.body?.name !== undefined && (name.length < 2 || name.length > 190)) || taxId?.length > 50 || code?.length > 50) throw businessError('Kiểm tra tên, mã số thuế và mã nội bộ của doanh nghiệp.');
+  const updated = await transaction(wid, async (connection) => {
+    const current = await getWorkshop(wid, connection);
+    if (!current) throw businessError('Không tìm thấy thông tin xưởng.', 404);
+    const requestedSettings = req.body?.settings;
+    let settings = current.settings;
+    if (requestedSettings) {
+      settings = { accountingRegime: 'TT133', taxMethod: 'VAT_CREDIT', ...current.settings, currency: 'VND', inventoryCostMethod: 'MOVING_AVERAGE' };
+      for (const key of ['accountingEnabled', 'accountingRegime', 'taxMethod', 'defaultWarehouse']) {
+        if (requestedSettings[key] !== undefined) settings[key] = requestedSettings[key];
+      }
+      if (settings.accountingEnabled !== undefined && typeof settings.accountingEnabled !== 'boolean') throw businessError('Chọn bật hoặc tắt tiện ích kế toán.');
+      if (!['TT133','HKD_TT152','DEMO'].includes(settings.accountingRegime) || !['VAT_CREDIT','HKD_REVENUE',...(settings.accountingRegime==='DEMO'?['MIXED_DEMO']:[])].includes(settings.taxMethod)) throw businessError('Chọn chế độ kế toán và phương pháp thuế được hỗ trợ.');
+      if ((settings.accountingRegime === 'TT133') !== (settings.taxMethod === 'VAT_CREDIT') && settings.accountingRegime !== 'DEMO') throw businessError('Phương pháp thuế không khớp chế độ kế toán.');
+      const changingRegime = settings.accountingRegime !== (current.settings.accountingRegime || 'TT133') || settings.taxMethod !== (current.settings.taxMethod || 'VAT_CREDIT');
+      if (changingRegime && (await listRecords('invoices', wid, connection)).some(active)) throw businessError('Đã có hóa đơn. Cần chuyển đổi số dư/chế độ theo kỳ trước khi đổi phương pháp.', 409);
+    }
     await connection.query(
       'UPDATE workshops SET name = ?, tax_id = ?, code = ?, settings = CAST(? AS JSON), updated_at = CURRENT_TIMESTAMP WHERE id = ?',
-      [updatedName, updatedTaxId, updatedCode, JSON.stringify(req.body.settings ? settings : current.settings), wid]
+      [name || current.name, taxId ?? current.tax_id, code ?? current.code, JSON.stringify(settings), wid]
     );
-    const [updatedRows] = await connection.query('SELECT id, name, code, tax_id, owner_id, active, settings, created_at FROM workshops WHERE id = ? LIMIT 1', [wid]);
-    const updated = updatedRows[0];
-    await createAudit({ actor: auditActor(req.user), action: 'WORKSHOP_UPDATED', entity: 'workshops', recordId: wid, workshopId: wid, beforeData: current, afterData: updated, executor: connection });
-    await connection.commit();
-    res.json(updated);
-  } catch (error) {
-    await connection.rollback();
-    throw error;
-  } finally {
-    connection.release();
-  }
+    if (!hasAccounting(current.settings) && hasAccounting(settings)) await seedWorkshopCatalog(wid, { executor: connection });
+    const saved = await getWorkshop(wid, connection);
+    await createAudit({ actor: auditActor(req.user), action: 'WORKSHOP_UPDATED', entity: 'workshops', recordId: wid, workshopId: wid, beforeData: current, afterData: saved, executor: connection });
+    return saved;
+  });
+  res.json(updated);
 });
 
 app.get('/api/users', requireAuth, requireOwner, async (req, res) => {
@@ -805,7 +778,7 @@ app.get('/api/users', requireAuth, requireOwner, async (req, res) => {
     `SELECT u.id, u.email, u.full_name, u.role, u.active, u.approval_status, u.odoo_sync_status, u.workshop_id, u.created_at, w.name AS workshop_name
      FROM users u
      LEFT JOIN workshops w ON u.workshop_id = w.id
-     WHERE u.workshop_id = ?
+     WHERE u.workshop_id = ? AND u.role <> 'ADMIN'
      ORDER BY u.created_at`,
     [wid]
   );
@@ -813,7 +786,8 @@ app.get('/api/users', requireAuth, requireOwner, async (req, res) => {
 });
 app.post('/api/users', requireAuth, requireOwner, async (req, res) => {
   const email = normalizeEmail(req.body?.email), name = String(req.body?.name || '').trim(), role = req.body?.role, password = String(req.body?.password || '');
-  if (!validEmail(email) || !name || !roles[role] || !validPassword(password)) return res.status(400).json({ error: 'Vui lòng nhập tên, email, vai trò và mật khẩu từ 10 ký tự (tối đa 72 byte UTF-8).' });
+  if (!validEmail(email) || !name || name.length > 190 || !staffRoles.includes(role) || !validPassword(password)) return res.status(400).json({ error: 'Vui lòng nhập tên, email, vai trò nhân viên và mật khẩu từ 10 ký tự (tối đa 72 byte UTF-8).' });
+  if (role === 'ACCOUNTANT' && !req.user.accountingEnabled) throw businessError('Doanh nghiệp hiện chưa bật tiện ích kế toán.', 403);
   const id = randomUUID();
   const hash = await bcrypt.hash(password, 12);
   const wid = req.user.workshopId || DEFAULT_WORKSHOP_ID;
@@ -835,8 +809,8 @@ app.patch('/api/users/:id/status', requireAuth, requireOwner, async (req, res) =
   const wid = req.user.workshopId || DEFAULT_WORKSHOP_ID;
   const [userRows] = await getPool().query('SELECT id, email, full_name, role, password_hash, active, created_at, updated_at FROM users WHERE id = ? AND workshop_id = ? LIMIT 1', [req.params.id, wid]);
   const changedUser = userRows[0];
-  if (!changedUser) return res.status(404).json({ error: 'Không tìm thấy tài khoản trong xưởng của bạn.' });
-  await getPool().query('UPDATE users SET approval_status = ?, active = FALSE, odoo_sync_status = ? WHERE id = ? AND workshop_id = ?', [active ? 'APPROVED' : 'SUSPENDED', 'PENDING_SYNC', changedUser.id, wid]);
+  if (!changedUser || changedUser.role === 'ADMIN') return res.status(404).json({ error: 'Không tìm thấy tài khoản nhân viên trong xưởng của bạn.' });
+  await getPool().query('UPDATE users SET approval_status = ?, active = ?, odoo_sync_status = ?, token_version = token_version + 1 WHERE id = ? AND workshop_id = ?', [active ? 'APPROVED' : 'SUSPENDED', active, 'PENDING_SYNC', changedUser.id, wid]);
   await enqueueOdooSync('users', changedUser.id, { id: changedUser.id, email: changedUser.email, operation: 'REGISTER_USER' }, wid);
   try { if (hasOdooConfig()) await syncRegisteredUser(changedUser.id, wid); }
   catch (error) { console.warn('Account approval queued:', error.message); }
@@ -855,32 +829,39 @@ app.put('/api/role-permissions/:role', requireAuth, requireOwner, async (req,res
   await createAudit({ actor:auditActor(req.user), action:'ROLE_PERMISSIONS_UPDATED',entity:'role_permissions',recordId:role,workshopId:wid,afterData:{role,entities,actions} });
   res.json({role,entities,actions});
 });
-app.post('/api/invitations',requireAuth,requireOwner,async(req,res)=>{
-  const email=normalizeEmail(req.body.email),role=String(req.body.role||'');
-  if (!validEmail(email)||!['ACCOUNTANT','WAREHOUSE','WORKSHOP'].includes(role)) throw businessError('Nhập email và vai trò nhân viên.');
-  const token=randomBytes(32).toString('hex'),id=randomUUID();
-  await getPool().query("INSERT INTO user_invitations (id,workshop_id,email,role,token_hash,expires_at,created_by) VALUES (?,?,?,?,?,CURRENT_TIMESTAMP + INTERVAL '7 days',?)",[id,req.user.workshopId,email,role,createHash('sha256').update(token).digest('hex'),req.user.id]);
-  await createAudit({actor:auditActor(req.user),action:'MEMBER_INVITED',entity:'users',recordId:id,afterData:{email,role}});
-  res.status(201).json({path:`/register?invite=${token}`,email,role,expiresInDays:7});
+app.post('/api/invitations', requireAuth, requireOwner, async (req, res) => {
+  const email = normalizeEmail(req.body?.email);
+  const role = req.body?.role;
+  if (!validEmail(email) || !staffRoles.includes(role)) throw businessError('Nhập email và vai trò nhân viên.');
+  if (role === 'ACCOUNTANT' && !req.user.accountingEnabled) throw businessError('Doanh nghiệp hiện chưa bật tiện ích kế toán.', 403);
+  const wid = req.user.workshopId;
+  const result = await transaction(wid, async (connection) => {
+    const [existing] = await connection.query('SELECT id FROM users WHERE email = ?', [email]);
+    if (existing.length) throw businessError('Email đã có tài khoản.', 409);
+    const invitation = await createInvitation({ email, role, workshopId: wid, actorId: req.user.id, executor: connection });
+    await createAudit({ actor: auditActor(req.user), action: 'MEMBER_INVITED', entity: 'users', recordId: invitation.id, afterData: { email, role }, executor: connection });
+    return invitation;
+  });
+  res.status(201).json(result);
 });
-app.get('/api/invitations/:token',async(req,res)=>{
-  const [rows]=await getPool().query('SELECT i.email,i.role,w.name FROM user_invitations i JOIN workshops w ON w.id=i.workshop_id WHERE i.token_hash=? AND i.used_at IS NULL AND i.expires_at>CURRENT_TIMESTAMP',[createHash('sha256').update(req.params.token).digest('hex')]);
-  if(!rows[0]) throw businessError('Lời mời đã dùng hoặc hết hạn.',404);
-  res.json({email:rows[0].email,role:rows[0].role,workshopName:rows[0].name});
+app.get('/api/invitations/:token', async (req, res) => {
+  const invite = await verifyInvitation(req.params.token);
+  res.json({ email: invite.email, role: invite.role, workshopName: invite.workshop_name });
 });
 app.get('/api/stock-references',requireAuth,async(req,res)=>{
   if(!canEntity(req.user,'stock-movements')||!canAct(req,'read')) throw businessError('Không có quyền xem tham chiếu kho.',403);
+  if (!req.user.accountingEnabled) return res.json([]);
   const invoices=(await listRecords('invoices',req.user.workshopId)).filter(active);
   res.json(invoices.map(row=>({id:row.id,code:row.code,direction:row.direction,counterparty:row.counterparty,items:(row.items||[]).map(item=>({name:item.name,materialId:item.materialId,productId:item.productId,quantity:item.quantity,unit:item.unit}))})));
 });
-app.get('/api/reports/sme',requireAuth,async(req,res)=>{
-  if(!['OWNER','ACCOUNTANT'].includes(req.user.role)||!canEntity(req.user,'transactions')||!canAct(req,'read')) throw businessError('Không có quyền xem báo cáo.',403);
+app.get('/api/reports/sme',requireAuth,requireAccounting,async(req,res)=>{
+  if(!canEntity(req.user,'transactions')||!canAct(req,'read')) throw businessError('Không có quyền xem báo cáo.',403);
   res.json(await buildSmeReport(req.user.workshopId,String(req.query.from||''),String(req.query.to||'')));
 });
 
 
 const dashboardCache = new Map();
-app.get('/api/dashboard', requireAuth, async (req, res) => {
+app.get('/api/dashboard', requireAuth, requireAccounting, async (req, res) => {
   if (!canAct(req, 'read') || !canEntity(req.user, 'dashboard')) return res.status(403).json({ error: 'Bạn không có quyền xem bảng điều hành.' });
   const wid = req.user.workshopId || DEFAULT_WORKSHOP_ID;
   const query = Object.fromEntries(['from', 'to', 'chartFrom', 'chartTo', 'chartMode'].map((key) => [key, String(req.query[key] || '')]));
@@ -908,8 +889,8 @@ app.get('/api/integrations/status', requireAuth, async (_req, res) => {
   const currency = company ? await currencyStatus(company.id).catch((error) => ({ready:false,message:error.message})) : null;
   res.json({ odoo: status, company, currency, smtp: smtpStatus(), odooQueue: Object.fromEntries(queue.map((row) => [row.status, Number(row.total)])), tax: { type: 'MOCK', label: 'API thuế giả lập', url: taxApiUrl }, mode: 'DEMO' });
 });
-app.get('/api/tax-portal/overview', requireAuth, async (req, res) => {
-  if (!['OWNER', 'ACCOUNTANT'].includes(req.user.role) || !canEntity(req.user, 'invoices') || !canAct(req, 'read')) throw businessError('Không có quyền xem Cổng Thuế.', 403);
+app.get('/api/tax-portal/overview', requireAuth, requireAccounting, async (req, res) => {
+  if (!canEntity(req.user, 'invoices') || !canAct(req, 'read')) throw businessError('Không có quyền xem Cổng Thuế.', 403);
   const wid = req.user?.workshopId || DEFAULT_WORKSHOP_ID;
   const workshop = await getWorkshop(wid).catch(() => null);
   let portalOnline = false;
@@ -937,8 +918,8 @@ app.get('/api/tax-portal/overview', requireAuth, async (req, res) => {
     invoices,
   });
 });
-app.get('/api/tax-portal/verify/:code', requireAuth, async (req, res) => {
-  if (!['OWNER', 'ACCOUNTANT'].includes(req.user.role) || !canEntity(req.user, 'invoices') || !canAct(req, 'read')) throw businessError('Không có quyền xem Cổng Thuế.', 403);
+app.get('/api/tax-portal/verify/:code', requireAuth, requireAccounting, async (req, res) => {
+  if (!canEntity(req.user, 'invoices') || !canAct(req, 'read')) throw businessError('Không có quyền xem Cổng Thuế.', 403);
   const invoices = await listRecords('invoices', req.user.workshopId);
   if (!invoices.some(row => active(row) && invoiceDirection(row) === 'OUTPUT' && row.mockTaxCode === req.params.code)) return res.status(404).json({ success: false, message: 'Không tìm thấy mã hóa đơn trong xưởng.' });
   try {
@@ -1073,6 +1054,7 @@ app.get('/api/admin/users', requireAuth, requireAdmin, async (_req, res, next) =
         w.name as workshop_name
       FROM users u
       LEFT JOIN workshops w ON w.id = u.workshop_id
+      WHERE u.role <> 'APPLICANT'
       ORDER BY u.created_at DESC
     `);
     res.json(users.map(u => ({
@@ -1085,8 +1067,9 @@ app.get('/api/admin/users', requireAuth, requireAdmin, async (_req, res, next) =
 app.patch('/api/admin/users/:id/role', requireAuth, requireAdmin, async (req, res, next) => {
   try {
     const { role } = req.body || {};
-    if (!roles[role]) return res.status(400).json({ error: 'Vai trò không hợp lệ.' });
-    await getPool().query('UPDATE users SET role = $1, updated_at = NOW() WHERE id = $2', [role, req.params.id]);
+    if (!['OWNER', ...staffRoles].includes(role)) return res.status(400).json({ error: 'Vai trò doanh nghiệp không hợp lệ.' });
+    const [changed] = await getPool().query("UPDATE users SET role = $1, token_version = token_version + 1, updated_at = NOW() WHERE id = $2 AND role NOT IN ('APPLICANT', 'ADMIN')", [role, req.params.id]);
+    if (!changed.affectedRows) throw businessError('Không tìm thấy tài khoản doanh nghiệp.', 404);
     res.json({ ok: true, message: 'Đã cập nhật vai trò người dùng.' });
   } catch (error) { next(error); }
 });
@@ -1094,7 +1077,9 @@ app.patch('/api/admin/users/:id/role', requireAuth, requireAdmin, async (req, re
 app.patch('/api/admin/users/:id/status', requireAuth, requireAdmin, async (req, res, next) => {
   try {
     const { active } = req.body || {};
-    await getPool().query('UPDATE users SET active = $1, updated_at = NOW() WHERE id = $2', [Boolean(active), req.params.id]);
+    const [changed] = await getPool().query(`UPDATE users SET active = $1, approval_status = CASE WHEN $1 THEN 'APPROVED' ELSE 'SUSPENDED' END,
+      token_version = token_version + 1, updated_at = NOW() WHERE id = $2 AND role <> 'APPLICANT'`, [Boolean(active), req.params.id]);
+    if (!changed.affectedRows) throw businessError('Không tìm thấy tài khoản doanh nghiệp.', 404);
     res.json({ ok: true, message: active ? 'Đã kích hoạt tài khoản.' : 'Đã khóa tài khoản.' });
   } catch (error) { next(error); }
 });
@@ -1102,9 +1087,10 @@ app.patch('/api/admin/users/:id/status', requireAuth, requireAdmin, async (req, 
 app.post('/api/admin/users/:id/reset-password', requireAuth, requireAdmin, async (req, res, next) => {
   try {
     const { newPassword } = req.body || {};
-    if (!newPassword || newPassword.length < 8) return res.status(400).json({ error: 'Mật khẩu cần ít nhất 8 ký tự.' });
+    if (!validPassword(newPassword)) return res.status(400).json({ error: 'Mật khẩu cần ít nhất 10 ký tự, tối đa 72 byte UTF-8.' });
     const hash = await bcrypt.hash(newPassword, 10);
-    await getPool().query('UPDATE users SET password_hash = $1, token_version = token_version + 1, updated_at = NOW() WHERE id = $2', [hash, req.params.id]);
+    const [changed] = await getPool().query("UPDATE users SET password_hash = $1, token_version = token_version + 1, updated_at = NOW() WHERE id = $2 AND role <> 'APPLICANT'", [hash, req.params.id]);
+    if (!changed.affectedRows) throw businessError('Không tìm thấy tài khoản doanh nghiệp.', 404);
     res.json({ ok: true, message: 'Đã đặt lại mật khẩu cho người dùng thành công.' });
   } catch (error) { next(error); }
 });
@@ -1116,10 +1102,9 @@ app.post('/api/admin/workshops', requireAuth, requireAdmin, async (req, res, nex
     const id = randomUUID();
     const cleanCode = (code || `DN-${id.slice(0, 8)}`).toUpperCase().trim();
     await getPool().query(
-      'INSERT INTO workshops (id, name, code, tax_id, active, created_at, updated_at) VALUES ($1, $2, $3, $4, true, NOW(), NOW())',
+      `INSERT INTO workshops (id, name, code, tax_id, active, settings) VALUES ($1, $2, $3, $4, TRUE, '{"accountingEnabled":false}'::jsonb)`,
       [id, name.trim(), cleanCode, tax_id ? tax_id.trim() : null]
     );
-    await seedWorkshopCatalog(id).catch(() => null);
     res.status(201).json({ ok: true, message: 'Đã tạo xưởng mới thành công.', workshop: { id, name, code: cleanCode, tax_id } });
   } catch (error) { next(error); }
 });
@@ -1127,10 +1112,10 @@ app.post('/api/admin/workshops', requireAuth, requireAdmin, async (req, res, nex
 app.post('/api/admin/users', requireAuth, requireAdmin, async (req, res, next) => {
   try {
     const { email, password, full_name, role = 'OWNER', workshop_id } = req.body || {};
-    if (!email?.trim() || !password || !full_name?.trim()) {
-      return res.status(400).json({ error: 'Vui lòng nhập đầy đủ email, mật khẩu và họ tên.' });
+    if (!validEmail(normalizeEmail(email)) || !validPassword(password) || typeof full_name !== 'string' || !full_name.trim() || full_name.length > 190) {
+      return res.status(400).json({ error: 'Nhập email hợp lệ, họ tên và mật khẩu từ 10 ký tự (tối đa 72 byte UTF-8).' });
     }
-    if (!roles[role]) return res.status(400).json({ error: 'Vai trò không hợp lệ.' });
+    if (!['OWNER', ...staffRoles].includes(role)) return res.status(400).json({ error: 'Vai trò doanh nghiệp không hợp lệ.' });
     const normEmail = email.trim().toLowerCase();
     const [existing] = await getPool().query('SELECT id FROM users WHERE email = $1', [normEmail]);
     if (existing.length) return res.status(409).json({ error: 'Email này đã tồn tại trong hệ thống.' });
@@ -1138,6 +1123,9 @@ app.post('/api/admin/users', requireAuth, requireAdmin, async (req, res, next) =
     const id = randomUUID();
     const hash = await bcrypt.hash(password, 10);
     const wid = workshop_id || DEFAULT_WORKSHOP_ID;
+    const workshop = await getWorkshop(wid);
+    if (!workshop?.active) throw businessError('Chọn doanh nghiệp đang hoạt động.', 404);
+    if (role === 'ACCOUNTANT' && !hasAccounting(workshop.settings)) throw businessError('Doanh nghiệp hiện chưa bật tiện ích kế toán.', 403);
     await getPool().query(
       'INSERT INTO users (id, email, full_name, role, password_hash, workshop_id, active, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, true, NOW(), NOW())',
       [id, normEmail, full_name.trim(), role, hash, wid]
@@ -1148,6 +1136,8 @@ app.post('/api/admin/users', requireAuth, requireAdmin, async (req, res, next) =
 
 app.post('/api/admin/inquiries/:id/convert-to-workshop', requireAuth, requireAdmin, async (req, res, next) => {
   try {
+    const tempPassword = String(req.body?.password || '');
+    if (!validPassword(tempPassword)) throw businessError('Nhập mật khẩu tạm từ 10 ký tự (tối đa 72 byte UTF-8).');
     const [inquiries] = await getPool().query('SELECT * FROM website_inquiries WHERE id = $1', [req.params.id]);
     if (!inquiries.length) return res.status(404).json({ error: 'Không tìm thấy yêu cầu tư vấn.' });
     const inq = inquiries[0];
@@ -1161,13 +1151,11 @@ app.post('/api/admin/inquiries/:id/convert-to-workshop', requireAuth, requireAdm
     const workshopName = inq.company || `Xưởng ${inq.name}`;
     const workshopCode = `X-${workshopId.slice(0, 8).toUpperCase()}`;
     await getPool().query(
-      'INSERT INTO workshops (id, name, code, tax_id, active, created_at, updated_at) VALUES ($1, $2, $3, null, true, NOW(), NOW())',
+      `INSERT INTO workshops (id, name, code, tax_id, active, settings) VALUES ($1, $2, $3, NULL, TRUE, '{"accountingEnabled":false}'::jsonb)`,
       [workshopId, workshopName, workshopCode]
     );
-    await seedWorkshopCatalog(workshopId).catch(() => null);
 
     const userId = randomUUID();
-    const tempPassword = req.body?.password || 'FinTax@2026';
     const hash = await bcrypt.hash(tempPassword, 10);
     await getPool().query(
       'INSERT INTO users (id, email, full_name, role, password_hash, workshop_id, active, created_at, updated_at) VALUES ($1, $2, $3, $4, $5, $6, true, NOW(), NOW())',
@@ -1535,8 +1523,8 @@ app.post('/api/transfers', requireAuth, async (req, res) => {
   res.status(201).json({ transferGroup: group, transactions: [outgoing, incoming] });
 });
 
-app.get('/api/reports/books', requireAuth, async (req, res) => {
-  if (!['OWNER', 'ACCOUNTANT'].includes(req.user.role) || !canAct(req, 'read')) return res.status(403).json({ error: 'Không có quyền xem sổ kế toán.' });
+app.get('/api/reports/books', requireAuth, requireAccounting, async (req, res) => {
+  if (!canEntity(req.user, 'transactions') || !canAct(req, 'read')) return res.status(403).json({ error: 'Không có quyền xem sổ kế toán.' });
   res.json(await buildBooks(req.user.workshopId, String(req.query.from || ''), String(req.query.to || '')));
 });
 
@@ -2287,7 +2275,8 @@ app.post('/api/import/transactions/:importId/commit', requireAuth, async (req, r
   res.json(outcome);
 });
 
-app.post('/api/files', requireAuth, upload.single('file'), async (req, res) => {
+app.post('/api/files', requireAuth, requireAccounting, upload.single('file'), async (req, res) => {
+  if (!canEntity(req.user, 'invoices') || !canAct(req, 'create')) throw businessError('Không có quyền tải chứng từ.', 403);
   if (!req.file) return res.status(400).json({ error: 'Chọn file cần tải lên.' });
   const extension = path.extname(req.file.originalname).toLowerCase();
   const fileTypes = { '.pdf': ['application/pdf', req.file.buffer.subarray(0, 5).toString() === '%PDF-'], '.png': ['image/png', req.file.buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))], '.jpg': ['image/jpeg', req.file.buffer[0] === 0xff && req.file.buffer[1] === 0xd8 && req.file.buffer[2] === 0xff], '.jpeg': ['image/jpeg', req.file.buffer[0] === 0xff && req.file.buffer[1] === 0xd8 && req.file.buffer[2] === 0xff], '.webp': ['image/webp', req.file.buffer.subarray(0, 4).toString() === 'RIFF' && req.file.buffer.subarray(8, 12).toString() === 'WEBP'] };
@@ -2310,7 +2299,8 @@ app.post('/api/files', requireAuth, upload.single('file'), async (req, res) => {
   }, wid);
   res.status(201).json({ id: safeName, name: req.file.originalname, size: req.file.size, status: 'OCR_REVIEW_REQUIRED', message: 'Tệp đã lưu. OCR chưa cấu hình; cần nhập và rà soát thông tin thủ công.' });
 });
-app.get('/api/files/:id', requireAuth, async (req, res) => {
+app.get('/api/files/:id', requireAuth, requireAccounting, async (req, res) => {
+  if (!canEntity(req.user, 'invoices') || !canAct(req, 'read')) throw businessError('Không có quyền xem chứng từ.', 403);
   const wid = req.user.workshopId || DEFAULT_WORKSHOP_ID;
   const name = path.basename(req.params.id);
   const [rows] = await getPool().query('SELECT stored_name, original_name, mime_type, owner_id FROM file_assets WHERE file_id = ? AND workshop_id = ? LIMIT 1', [name, wid]);
@@ -2329,6 +2319,7 @@ await initDb();
 await initWebsiteInquiries();
 await hydrateRolePermissions();
 await seedDemoData();
+await ensurePlatformAdmin();
 await migrateBaselines();
 await mkdir(uploadDir, { recursive: true });
 if (process.env.ODOO_URL && process.env.ODOO_DB && process.env.ODOO_USERNAME && process.env.ODOO_PASSWORD) {

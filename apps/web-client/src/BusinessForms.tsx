@@ -127,6 +127,8 @@ export function BomModal({initial={},onClose,onSubmit}:FormProps){
 
 export function QuotationModal({initial={},onClose,onSubmit}:FormProps){
   const {user}=useAuth();
+  const accountingEnabled = user?.accountingEnabled !== false;
+  const canReadTaxRules = accountingEnabled && (user?.permissions?.entities === '*' || user?.permissions?.entities.includes('tax-rules'));
   const [header,setHeader]=useState<Row>({
     date:today(),
     discountAmount:Number(initial.discountAmount||0),
@@ -177,7 +179,7 @@ export function QuotationModal({initial={},onClose,onSubmit}:FormProps){
   const [products,setProducts]=useState<Row[]>([]),[boms,setBoms]=useState<Row[]>([]),[customers,setCustomers]=useState<Row[]>([]),[rules,setRules]=useState<Row[]>([]),[error,setError]=useState('');
 
   useEffect(()=>{
-    void Promise.all([getRecords<Row>('products'),getRecords<Row>('boms'),getRecords<Row>('customers'),getRecords<Row>('tax-rules')])
+    void Promise.all([getRecords<Row>('products'),getRecords<Row>('boms'),getRecords<Row>('customers'),canReadTaxRules ? getRecords<Row>('tax-rules') : Promise.resolve([])])
       .then(([p,b,c,t])=>{
         const activeRules = t.filter(row=>!['INACTIVE','CANCELLED'].includes(row.status));
         setProducts(p.filter(row=>!['INACTIVE','CANCELLED'].includes(row.status)));
@@ -190,7 +192,7 @@ export function QuotationModal({initial={},onClose,onSubmit}:FormProps){
         }
       })
       .catch(reason=>setError(messageOf(reason)));
-  },[]);
+  },[canReadTaxRules]);
 
   const set=(key:string,value:any)=>setHeader(row=>({...row,[key]:value}));
   const patchLine=(idx:number,patch:Row)=>setLines(prev=>prev.map((row,i)=>i===idx?{...row,...patch}:row));
@@ -268,7 +270,7 @@ export function QuotationModal({initial={},onClose,onSubmit}:FormProps){
     const { suggested } = calcLineSuggested(line);
     const unitPrice = Number(line.unitPrice) || suggested || 0;
     const rule = rules.find(r=>r.id===line.taxRuleId);
-    const taxRate = Number(rule?.taxRate ?? line.taxRate ?? 0);
+    const taxRate = accountingEnabled ? Number(rule?.taxRate ?? line.taxRate ?? 0) : 0;
     const quantity = Number(line.quantity || 1);
     const lineSub = Math.round(quantity * unitPrice);
     const lineTax = Math.round(lineSub * taxRate / 100);
@@ -436,8 +438,8 @@ export function QuotationModal({initial={},onClose,onSubmit}:FormProps){
                   </Field>
                 </div>
 
-                <div className="sm:col-span-4">
-                  <Field label="Thuế suất theo quy định Nhà nước">
+                {canReadTaxRules && <div className="sm:col-span-4">
+                  <Field label="Thuế suất">
                     <select
                       aria-label={`Mức thuế dòng ${idx+1}`}
                       className={input}
@@ -454,7 +456,7 @@ export function QuotationModal({initial={},onClose,onSubmit}:FormProps){
                       ))}
                     </select>
                   </Field>
-                </div>
+                </div>}
               </div>
 
               <div className="grid gap-2.5 sm:grid-cols-12 sm:items-start">
@@ -540,7 +542,7 @@ export function QuotationModal({initial={},onClose,onSubmit}:FormProps){
                   </div>
                 </details>
                 <div className="ml-auto flex items-center gap-3">
-                  <span className="text-slate-500">Thuế ({selectedRule?.taxRate ?? line.taxRate ?? 0}%): <b className="tabular-nums text-slate-700">{formatVnd(Math.round(lineTotal * Number(selectedRule?.taxRate ?? line.taxRate ?? 0) / 100))}</b></span>
+                  {accountingEnabled && <span className="text-slate-500">Thuế ({selectedRule?.taxRate ?? line.taxRate ?? 0}%): <b className="tabular-nums text-slate-700">{formatVnd(Math.round(lineTotal * Number(selectedRule?.taxRate ?? line.taxRate ?? 0) / 100))}</b></span>}
                   <span className="text-slate-700">Thành tiền: <b className="tabular-nums text-slate-900">{formatVnd(lineTotal)}</b></span>
                 </div>
               </div>
@@ -610,13 +612,14 @@ export function QuotationModal({initial={},onClose,onSubmit}:FormProps){
 }
 
 export function StockMovementModal({initial={},onClose,onSubmit}:FormProps){
-  const {user}=useAuth();const owner=user?.role==='OWNER',worker=user?.role==='WORKSHOP';
+  const {user}=useAuth();const owner=user?.role==='OWNER'||user?.isAdmin,worker=user?.role==='WORKSHOP';
+  const accountingEnabled = user?.accountingEnabled !== false;
   const [header,setHeader]=useState<Row>({type:(worker||user?.role==='WAREHOUSE')?'ISSUE':'RECEIPT',quantity:1,date:today(),...initial}),[items,setItems]=useState<Row[]>([]),[jobs,setJobs]=useState<Row[]>([]),[moves,setMoves]=useState<Row[]>([]),[invoices,setInvoices]=useState<Row[]>([]),[error,setError]=useState('');
   useEffect(()=>{void Promise.all([getRecords<Row>('materials'),worker?Promise.resolve([]):getRecords<Row>('products'),getRecords<Row>('production-orders'),getRecords<Row>('stock-movements'),worker?Promise.resolve([]):api.get('/stock-references').then(result=>result.data)]).then(([m,p,j,s,i])=>{setItems([...m.map(row=>({...row,itemEntity:'materials'})),...p.map(row=>({...row,itemEntity:'products'}))].filter((row:Row)=>row.trackInventory!==false&&!['INACTIVE','CANCELLED'].includes(row.status)));setJobs(j.filter(row=>['DRAFT','IN_PROGRESS'].includes(row.status)));setMoves(s.filter(row=>row.status!=='CANCELLED'));setInvoices(i);}).catch(reason=>setError(messageOf(reason)));},[worker]);
   const set=(key:string,value:any)=>setHeader(row=>({...row,[key]:value}));
   const item=items.find(row=>row.id===(header.productId||header.materialId)),invoice=invoices.find(row=>row.id===header.invoiceId);
   const types=[...(!worker?[['RECEIPT','Nhập kho (mua về)'],['DELIVERY','Giao hàng cho khách']]:[]),['ISSUE','Lấy vật tư cho việc đang làm'],['RETURN','Trả vật tư về kho'],['WASTE','Báo vật tư hao hoặc hỏng'],...(owner?[['OPENING','Số tồn lúc bắt đầu dùng'],['ADJUST_IN','Kiểm kê: kho nhiều hơn sổ'],['ADJUST_OUT','Kiểm kê: kho ít hơn sổ']]:[])];
-  const needsJob=['ISSUE','RETURN','WASTE'].includes(header.type),needsInvoice=header.type==='DELIVERY'||user?.role==='WAREHOUSE'&&header.type==='RECEIPT';
+  const needsJob=['ISSUE','RETURN','WASTE'].includes(header.type),needsInvoice=accountingEnabled && (header.type==='DELIVERY'||user?.role==='WAREHOUSE'&&header.type==='RECEIPT');
   const sources=moves.filter(row=>row.type==='ISSUE'&&row.materialId===header.materialId&&row.productionOrderId===header.productionOrderId);
   return <FormShell title="Ghi vật tư vào hoặc ra kho" onClose={onClose} onSubmit={()=>onSubmit({...header,code:header.code||`${header.type==='RECEIPT'?'NK':'XK'}-${Date.now()}`,itemEntity:item?.itemEntity||'materials'})}>
     {error&&<p role="alert" className="text-xs text-red-700">{error}</p>}
@@ -624,7 +627,7 @@ export function StockMovementModal({initial={},onClose,onSubmit}:FormProps){
       <Field label="Mã phiếu (không cần điền)"><input className={input} placeholder="Hệ thống tự tạo" value={header.code||''} onChange={e=>set('code',e.target.value)}/></Field>
       <Field label="Bạn muốn làm gì?"><select className={input} value={header.type} onChange={e=>setHeader(row=>({...row,type:e.target.value,invoiceId:'',sourceIssueId:''}))}>{types.map(([value,label])=><option key={value} value={value}>{label}</option>)}</select></Field>
       <Field label="Ngày"><input className={input} required type="date" value={header.date} onChange={e=>set('date',e.target.value)}/></Field>
-      {['RECEIPT','DELIVERY'].includes(header.type)&&<Field label={`Hóa đơn ${header.type==='DELIVERY'?'bán ra':'mua vào'}${needsInvoice?' *':''}`}><select className={input} required={needsInvoice} value={header.invoiceId||''} onChange={e=>setHeader(row=>({...row,invoiceId:e.target.value,invoiceLineIndex:undefined,materialId:'',productId:''}))}><option value="">Chưa gắn hóa đơn</option>{invoices.filter(row=>row.direction===(header.type==='DELIVERY'?'OUTPUT':'INPUT')).map(row=><option key={row.id} value={row.id}>{row.code} · {row.counterparty}</option>)}</select></Field>}
+      {accountingEnabled && ['RECEIPT','DELIVERY'].includes(header.type)&&<Field label={`Hóa đơn ${header.type==='DELIVERY'?'bán ra':'mua vào'}${needsInvoice?' *':''}`}><select className={input} required={needsInvoice} value={header.invoiceId||''} onChange={e=>setHeader(row=>({...row,invoiceId:e.target.value,invoiceLineIndex:undefined,materialId:'',productId:''}))}><option value="">Chưa gắn hóa đơn</option>{invoices.filter(row=>row.direction===(header.type==='DELIVERY'?'OUTPUT':'INPUT')).map(row=><option key={row.id} value={row.id}>{row.code} · {row.counterparty}</option>)}</select></Field>}
       {invoice&&<Field label="Dòng hàng trên hóa đơn"><select className={input} required value={header.invoiceLineIndex??''} onChange={e=>{const index=Number(e.target.value),line=invoice.items[index];const selected=items.find(row=>row.id===(line.productId||line.materialId));setHeader(row=>({...row,invoiceLineIndex:index,materialId:selected?.itemEntity==='materials'?selected.id:'',productId:selected?.itemEntity==='products'?selected.id:'',quantity:line.quantity}));}}><option value="">Chọn dòng hàng</option>{invoice.items.map((line:Row,index:number)=><option key={index} value={index}>{index+1}. {line.name} · {line.quantity} {line.unit}</option>)}</select></Field>}
       <Field label="Vật tư nào?"><select className={input} required disabled={Boolean(invoice)} value={header.productId||header.materialId||''} onChange={e=>{const selected=items.find(row=>row.id===e.target.value);setHeader(row=>({...row,materialId:selected?.itemEntity==='materials'?selected.id:'',productId:selected?.itemEntity==='products'?selected.id:'',sourceIssueId:''}));}}><option value="">Chọn vật tư</option>{items.filter(row=>header.type==='DELIVERY'?row.itemEntity==='products':needsJob?row.itemEntity==='materials':true).map(row=><option key={row.id} value={row.id}>{row.name} · {row.stock} {row.unit}</option>)}</select></Field>
       <Field label={`Số lượng ${item?.unit?`(${item.unit})`:''}`}><div className="mt-1"><SmartNumberInput required min={0.0001} step="any" value={header.quantity} onChange={num=>set('quantity',num)}/></div></Field>
@@ -650,15 +653,57 @@ export function OpeningBalanceModal({partner,partnerType,onClose,onSaved}:{partn
   </FormShell>;
 }
 
-export function WorkspaceProfile(){
-  const {user}=useAuth(),toast=useToast();const [profile,setProfile]=useState<Row>({settings:{accountingRegime:'TT133',taxMethod:'VAT_CREDIT'}}),[busy,setBusy]=useState(false),[error,setError]=useState('');
-  useEffect(()=>{void api.get('/workshop').then(({data})=>setProfile({...data,settings:{accountingRegime:'TT133',taxMethod:'VAT_CREDIT',...data.settings}})).catch(reason=>setError(messageOf(reason)));},[]);
-  const save=async(event:FormEvent)=>{event.preventDefault();setBusy(true);setError('');try{await api.put('/workshop',{name:profile.name,taxId:profile.tax_id,code:profile.code,settings:profile.settings});toast('Đã lưu thông tin xưởng.');}catch(reason){setError(messageOf(reason));}finally{setBusy(false);}};
-  return <Card className="p-5"><form onSubmit={save} className="space-y-4"><h2 className="text-sm font-bold text-slate-900">Thông tin xưởng của bạn</h2><div className="grid gap-3 sm:grid-cols-2">{[['name','Tên doanh nghiệp'],['tax_id','Mã số thuế'],['code','Mã nội bộ (không bắt buộc)']].map(([key,label])=><Field key={key} label={label}><input className={input} required={key==='name'} disabled={user?.role!=='OWNER'} value={profile[key]||''} onChange={e=>setProfile(row=>({...row,[key]:e.target.value}))}/></Field>)}<Field label="Loại hình kinh doanh"><select className={input} disabled={user?.role!=='OWNER'} value={profile.settings.accountingRegime} onChange={e=>setProfile(row=>({...row,settings:{...row.settings,accountingRegime:e.target.value,taxMethod:e.target.value==='HKD_TT152'?'HKD_REVENUE':'VAT_CREDIT'}}))}><option value="TT133">Doanh nghiệp nhỏ và vừa</option><option value="HKD_TT152">Hộ kinh doanh · Tính thuế theo doanh thu</option>{profile.settings.accountingRegime==='DEMO'&&<option value="DEMO">Dữ liệu trình diễn nhiều phương pháp</option>}</select></Field><Field label="Cách tính thuế VAT"><input className={input} readOnly value={profile.settings.taxMethod==='HKD_REVENUE'?'Theo tỷ lệ phần trăm trên doanh thu':profile.settings.taxMethod==='MIXED_DEMO'?'Dữ liệu minh họa nhiều phương pháp':'Có trừ thuế đầu vào'}/></Field><Field label="Đồng tiền và cách tính giá vật tư"><input className={input} readOnly value="VNĐ · Giá trung bình sau mỗi lần nhập kho"/></Field></div><p className="text-xs leading-5 text-slate-500">Năm tài chính 01/01–31/12. Đã có hóa đơn thì chuyển phương pháp cần đối chiếu theo kỳ. Các báo cáo trong ứng dụng chỉ để tham khảo, chưa thay thế báo cáo tài chính hay tờ khai thuế.</p>{error&&<p role="alert" className="text-xs text-red-700">{error}</p>}{user?.role==='OWNER'&&<Button type="submit" compact disabled={busy}>{busy?'Đang lưu…':'Lưu hồ sơ'}</Button>}</form></Card>;
+export function WorkspaceProfile() {
+  const { user, refreshUser } = useAuth();
+  const toast = useToast();
+  const canManage = user?.role === 'OWNER' || user?.isAdmin;
+  const defaults = { accountingEnabled: true, accountingRegime: 'TT133', taxMethod: 'VAT_CREDIT' };
+  const [profile, setProfile] = useState<Row>({ settings: defaults });
+  const [busy, setBusy] = useState(false);
+  const [loaded, setLoaded] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    void api.get('/workshop').then(({ data }) => {
+      setProfile({ ...data, settings: { ...defaults, ...data.settings } });
+      setLoaded(true);
+    }).catch(reason => setError(messageOf(reason)));
+  }, [user?.workshopId]);
+  const save = async (event: FormEvent) => {
+    event.preventDefault();
+    setBusy(true); setError('');
+    try {
+      await api.put('/workshop', { name: profile.name, taxId: profile.tax_id, code: profile.code, settings: profile.settings });
+      await refreshUser();
+      toast('Đã lưu thông tin doanh nghiệp.');
+    } catch (reason) { setError(messageOf(reason)); }
+    finally { setBusy(false); }
+  };
+  if (!loaded) return <Card className="p-5">{error ? <p role="alert" className="text-sm text-red-700">{error}</p> : <p role="status" className="text-sm text-muted">Đang tải hồ sơ doanh nghiệp…</p>}</Card>;
+  return <Card className="p-5"><form onSubmit={save} className="space-y-4">
+    <h2 className="text-sm font-bold text-slate-900">Thông tin doanh nghiệp</h2>
+    <div className="grid gap-3 sm:grid-cols-2">
+      {[['name','Tên doanh nghiệp'], ['tax_id','Mã số thuế'], ['code','Mã nội bộ (không bắt buộc)']].map(([key, label]) => <Field key={key} label={label}>
+        <input className={input} required={key === 'name'} disabled={!canManage} value={profile[key] || ''} onChange={e => setProfile({ ...profile, [key]: e.target.value })} />
+      </Field>)}
+      <Field label="Loại hình kinh doanh"><select className={input} disabled={!canManage} value={profile.settings.accountingRegime} onChange={e => {
+        const accountingRegime = e.target.value;
+        const taxMethod = accountingRegime === 'HKD_TT152' ? 'HKD_REVENUE' : accountingRegime === 'DEMO' ? 'MIXED_DEMO' : 'VAT_CREDIT';
+        setProfile({ ...profile, settings: { ...profile.settings, accountingRegime, taxMethod } });
+      }}><option value="TT133">Doanh nghiệp nhỏ và vừa</option><option value="HKD_TT152">Hộ kinh doanh</option>{profile.settings.accountingRegime === 'DEMO' && <option value="DEMO">Dữ liệu trình diễn</option>}</select></Field>
+    </div>
+    <label className="flex items-start gap-3 rounded-xl border border-line p-4 text-sm">
+      <input type="checkbox" className="mt-1" disabled={!canManage} checked={profile.settings.accountingEnabled} onChange={e => setProfile({ ...profile, settings: { ...profile.settings, accountingEnabled: e.target.checked } })} />
+      <span><strong className="block">Tiện ích kế toán</strong>Hóa đơn, công nợ, thu chi, đối soát và báo cáo.</span>
+    </label>
+    {profile.settings.accountingEnabled && <p className="text-xs leading-5 text-slate-500">Phương pháp thuế: {profile.settings.taxMethod === 'HKD_REVENUE' ? 'Theo tỷ lệ phần trăm trên doanh thu' : profile.settings.taxMethod === 'MIXED_DEMO' ? 'Dữ liệu minh họa nhiều phương pháp' : 'VAT khấu trừ'}. Khi đã có hóa đơn, việc đổi phương pháp cần được đối chiếu theo kỳ.</p>}
+    {error && <p role="alert" className="text-xs text-red-700">{error}</p>}
+    {canManage && <Button type="submit" compact disabled={busy}>{busy ? 'Đang lưu…' : 'Lưu hồ sơ'}</Button>}
+  </form></Card>;
 }
 
 export function MemberInvitations(){
-  const [email,setEmail]=useState(''),[role,setRole]=useState('ACCOUNTANT'),[link,setLink]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);const toast=useToast();
+  const { user } = useAuth();
+  const [email,setEmail]=useState(''),[role,setRole]=useState('WAREHOUSE'),[link,setLink]=useState(''),[error,setError]=useState(''),[busy,setBusy]=useState(false);const toast=useToast();
   const submit=async(event:FormEvent)=>{event.preventDefault();setBusy(true);setError('');setLink('');try{const {data}=await api.post('/invitations',{email,role});setLink(new URL(data.path,window.location.origin).href);}catch(reason){setError(messageOf(reason));}finally{setBusy(false);}};
-  return <Card className="mb-4 p-4"><form onSubmit={submit} className="space-y-3"><h2 className="text-sm font-semibold text-slate-900">Mời nhân viên vào doanh nghiệp</h2><div className="grid items-end gap-3 sm:grid-cols-[1fr_180px_auto]"><Field label="Email người nhận"><input required type="email" className={input} value={email} onChange={e=>setEmail(e.target.value)}/></Field><Field label="Vai trò"><select className={input} value={role} onChange={e=>setRole(e.target.value)}><option value="ACCOUNTANT">Kế toán</option><option value="WAREHOUSE">Thủ kho</option><option value="WORKSHOP">Thợ xưởng</option></select></Field><Button type="submit" compact disabled={busy}>{busy?'Đang tạo…':'Tạo lời mời'}</Button></div>{link&&<div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3"><p className="mb-2 text-xs text-emerald-800">Lời mời dùng một lần, hiệu lực 7 ngày. Sao chép và gửi cho đúng người nhận.</p><div className="flex gap-2"><input aria-label="Liên kết lời mời" className={`${input} min-w-0 flex-1`} readOnly value={link}/><Button variant="secondary" compact onClick={async()=>{try{await navigator.clipboard.writeText(link);toast('Đã sao chép lời mời.');}catch{setError('Chọn và sao chép liên kết lời mời.');}}}><Copy size={14}/>Sao chép</Button></div></div>}{error&&<p role="alert" className="text-xs text-red-700">{error}</p>}</form></Card>;
+  return <Card className="mb-4 p-4"><form onSubmit={submit} className="space-y-3"><h2 className="text-sm font-semibold text-slate-900">Mời nhân viên vào doanh nghiệp</h2><div className="grid items-end gap-3 sm:grid-cols-[1fr_180px_auto]"><Field label="Email người nhận"><input required type="email" className={input} value={email} onChange={e=>setEmail(e.target.value)}/></Field><Field label="Vai trò"><select className={input} value={role} onChange={e=>setRole(e.target.value)}>{user?.accountingEnabled !== false && <option value="ACCOUNTANT">Kế toán</option>}<option value="WAREHOUSE">Thủ kho</option><option value="WORKSHOP">Thợ xưởng</option></select></Field><Button type="submit" compact disabled={busy}>{busy?'Đang tạo…':'Tạo lời mời'}</Button></div>{link&&<div className="rounded-lg border border-emerald-200 bg-emerald-50 p-3"><p className="mb-2 text-xs text-emerald-800">Lời mời dùng một lần, hiệu lực 7 ngày. Sao chép và gửi cho đúng người nhận.</p><div className="flex gap-2"><input aria-label="Liên kết lời mời" className={`${input} min-w-0 flex-1`} readOnly value={link}/><Button variant="secondary" compact onClick={async()=>{try{await navigator.clipboard.writeText(link);toast('Đã sao chép lời mời.');}catch{setError('Chọn và sao chép liên kết lời mời.');}}}><Copy size={14}/>Sao chép</Button></div></div>}{error&&<p role="alert" className="text-xs text-red-700">{error}</p>}</form></Card>;
 }

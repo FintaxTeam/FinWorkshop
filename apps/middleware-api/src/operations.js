@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import { getPool, getRecord, getRecordForUpdate, listRecords, saveRecord, createAudit, assertOpenPeriod } from './db.js';
+import { getPool, getRecord, getRecordForUpdate, getWorkshop, listRecords, saveRecord, createAudit, assertOpenPeriod } from './db.js';
 import { active, assertCalendarDate, businessDate, businessError, money, number } from './accounting.js';
 import { normalizeInvoice, transaction } from './workflows.js';
 
@@ -170,7 +170,7 @@ async function applyStock(connection, data, actor, internal = false) {
   if (!supported.includes(type)) throw businessError('Loại phiếu kho không hợp lệ.');
   if (type === 'FINISHED_RECEIPT' && !internal) throw businessError('Nhập thành phẩm từ thao tác nghiệm thu lệnh sản xuất.');
   if (!internal && ['CANCELLED', 'VOID', 'UNALLOCATED', 'DEMO_ARCHIVED'].includes(String(data.status || ''))) throw businessError('Không tạo phiếu kho với trạng thái đã hủy.');
-  if (['OPENING','ADJUST_IN','ADJUST_OUT'].includes(type) && actor.role !== 'OWNER') throw businessError('Chủ doanh nghiệp duyệt tồn đầu kỳ và điều chỉnh kiểm kê.', 403);
+  if (['OPENING','ADJUST_IN','ADJUST_OUT'].includes(type) && !['OWNER', 'ADMIN'].includes(actor.role)) throw businessError('Chủ doanh nghiệp duyệt tồn đầu kỳ và điều chỉnh kiểm kê.', 403);
   const movementDate = assertCalendarDate(data.date || businessDate(), 'Ngày phiếu kho', true);
   const itemEntity = data.itemEntity === 'products' || data.productId ? 'products' : 'materials';
   const id = data.productId || data.materialId;
@@ -211,7 +211,9 @@ async function applyStock(connection, data, actor, internal = false) {
     }
   }
   let invoice = null, invoiceLineIndex = Number(data.invoiceLineIndex ?? 0);
+  const accountingEnabled = (await getWorkshop(wid, connection))?.settings?.accountingEnabled !== false;
   if (data.invoiceId) {
+    if (!accountingEnabled) throw businessError('Bật tiện ích kế toán để liên kết hóa đơn.', 403);
     invoice = await getRecord('invoices', data.invoiceId, wid, connection);
     if (!invoice || !active(invoice) || invoice.direction !== (type === 'DELIVERY' ? 'OUTPUT' : 'INPUT')) throw businessError('Hóa đơn không khớp chiều nhập/xuất.');
     const line = invoice.items?.[invoiceLineIndex];
@@ -220,7 +222,7 @@ async function applyStock(connection, data, actor, internal = false) {
     if (done + quantity > number(line.quantity)) throw businessError('Số lượng vượt số còn lại trên dòng hóa đơn.', 409);
     if (type === 'RECEIPT') unitCost = number(line.unitPrice) + (invoice.inputVatDeductible === true ? 0 : number(line.taxAmount) / number(line.quantity));
   }
-  if (type === 'DELIVERY' && (!invoice || itemEntity !== 'products')) throw businessError('Xuất bán thành phẩm cần hóa đơn bán ra có đúng mặt hàng.');
+  if (type === 'DELIVERY' && (itemEntity !== 'products' || (accountingEnabled && !invoice))) throw businessError('Chọn thành phẩm giao cho khách và hóa đơn tương ứng nếu dùng kế toán.');
   if (type === 'RETURN_PURCHASE') throw businessError('Dùng phiếu xuất điều chỉnh có chứng từ mua điều chỉnh; không tự giảm công nợ từ phiếu kho.');
   if (['OPENING','RECEIPT','ADJUST_IN','FINISHED_RECEIPT'].includes(type) && !invoice) unitCost = money(data.unitCost ?? unitCost, 'Đơn giá nhập');
   const currentStock = number(item.stock);
